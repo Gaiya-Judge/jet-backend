@@ -25,6 +25,7 @@ class JwtUtilTokenTypeTest {
             "jwt-token-type-test-secret-key-at-least-32-bytes";
 
     private _User user;
+    private UUID sessionId;
 
     @BeforeEach
     void setUp() {
@@ -40,14 +41,16 @@ class JwtUtilTokenTypeTest {
                 .isActive(true)
                 .isBanned(false)
                 .build();
+        sessionId = UUID.randomUUID();
     }
 
     @Test
     void accessTokenHasAccessTypeAndPreservesExistingClaims() {
-        String token = JwtUtil.generateAccessToken(user);
+        String token = JwtUtil.generateAccessToken(user, sessionId);
 
         assertEquals(JwtUtil.TokenType.ACCESS, JwtUtil.extractTokenType(token));
         assertTrue(JwtUtil.isTokenType(token, JwtUtil.TokenType.ACCESS));
+        assertEquals(sessionId, JwtUtil.extractSessionId(token));
         assertEquals(UUID.fromString(JwtUtil.extractAllClaims(token).getId()),
                 JwtUtil.extractJti(token));
         assertClaimsPreserved(JwtUtil.extractAllClaims(token));
@@ -55,10 +58,11 @@ class JwtUtilTokenTypeTest {
 
     @Test
     void refreshTokenHasRefreshTypeAndPreservesExistingClaims() {
-        String token = JwtUtil.generateRefreshToken(user);
+        String token = JwtUtil.generateRefreshToken(user, sessionId);
 
         assertEquals(JwtUtil.TokenType.REFRESH, JwtUtil.extractTokenType(token));
         assertTrue(JwtUtil.isTokenType(token, JwtUtil.TokenType.REFRESH));
+        assertEquals(sessionId, JwtUtil.extractSessionId(token));
         assertEquals(UUID.fromString(JwtUtil.extractAllClaims(token).getId()),
                 JwtUtil.extractJti(token));
         assertClaimsPreserved(JwtUtil.extractAllClaims(token));
@@ -66,12 +70,14 @@ class JwtUtilTokenTypeTest {
 
     @Test
     void eachGeneratedTokenReceivesAnIndependentJti() {
-        UUID accessId = JwtUtil.extractJti(JwtUtil.generateAccessToken(user));
-        UUID refreshId = JwtUtil.extractJti(JwtUtil.generateRefreshToken(user));
+        UUID accessId = JwtUtil.extractJti(
+                JwtUtil.generateAccessToken(user, sessionId));
+        UUID refreshId = JwtUtil.extractJti(
+                JwtUtil.generateRefreshToken(user, sessionId));
         UUID secondAccessId = JwtUtil.extractJti(
-                JwtUtil.generateAccessToken(user));
+                JwtUtil.generateAccessToken(user, sessionId));
         UUID secondRefreshId = JwtUtil.extractJti(
-                JwtUtil.generateRefreshToken(user));
+                JwtUtil.generateRefreshToken(user, sessionId));
 
         assertNotEquals(accessId, refreshId);
         assertNotEquals(accessId, secondAccessId);
@@ -79,11 +85,40 @@ class JwtUtilTokenTypeTest {
     }
 
     @Test
-    void legacyBuilderCreatesAnAccessToken() {
-        String token = JwtUtil.jwtBuilder(user, 60_000);
+    void sessionAwareBuilderCreatesAnAccessToken() {
+        String token = JwtUtil.jwtBuilder(
+                user, 60_000, JwtUtil.TokenType.ACCESS, sessionId);
 
         assertEquals(JwtUtil.TokenType.ACCESS, JwtUtil.extractTokenType(token));
         assertNotNull(JwtUtil.extractJti(token));
+        assertEquals(sessionId, JwtUtil.extractSessionId(token));
+    }
+
+    @Test
+    void missingAndMalformedSessionIdsAreRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> JwtUtil.extractSessionId(signedTokenWithoutSessionId()));
+        assertThrows(IllegalArgumentException.class,
+                () -> JwtUtil.extractSessionId(signedTokenWithSessionId("not-a-uuid")));
+    }
+
+    @Test
+    void missingExpirationIsRejectedForAccessAndRefreshTokens() {
+        for (JwtUtil.TokenType tokenType : JwtUtil.TokenType.values()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> JwtUtil.extractAllClaims(
+                            signedTokenWithoutExpiration(tokenType)));
+        }
+    }
+
+    @Test
+    void malformedExpirationIsRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> JwtUtil.extractAllClaims(
+                        signedTokenWithMalformedExpiration(JwtUtil.TokenType.ACCESS)));
+        assertThrows(IllegalArgumentException.class,
+                () -> JwtUtil.extractAllClaims(
+                        signedTokenWithMalformedExpiration(JwtUtil.TokenType.REFRESH)));
     }
 
     @Test
@@ -124,6 +159,7 @@ class JwtUtilTokenTypeTest {
         Map<String, Object> claims = new HashMap<>();
         claims.put("userId", user.getId().toString());
         claims.put("userAuthority", user.getAuthorities());
+        claims.put("sessionId", sessionId.toString());
         if (includeType) {
             claims.put("tokenType", tokenType);
         }
@@ -142,12 +178,77 @@ class JwtUtilTokenTypeTest {
         claims.put("userId", user.getId().toString());
         claims.put("userAuthority", user.getAuthorities());
         claims.put("tokenType", JwtUtil.TokenType.ACCESS.name());
+        claims.put("sessionId", sessionId.toString());
         claims.put("jti", jti);
         return Jwts.builder()
                 .claims(claims)
                 .subject(user.getUsername())
                 .issuedAt(now)
                 .expiration(new Date(now.getTime() + 60_000))
+                .signWith(JwtUtil.getSigningKey(SECRET))
+                .compact();
+    }
+
+    private String signedTokenWithoutSessionId() {
+        Date now = new Date();
+        return Jwts.builder()
+                .claim("userId", user.getId().toString())
+                .claim("userAuthority", user.getAuthorities())
+                .claim("tokenType", JwtUtil.TokenType.ACCESS.name())
+                .id(UUID.randomUUID().toString())
+                .subject(user.getUsername())
+                .issuedAt(now)
+                .expiration(new Date(now.getTime() + 60_000))
+                .signWith(JwtUtil.getSigningKey(SECRET))
+                .compact();
+    }
+
+    private String signedTokenWithSessionId(Object sessionId) {
+        Date now = new Date();
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("userId", user.getId().toString());
+        claims.put("userAuthority", user.getAuthorities());
+        claims.put("tokenType", JwtUtil.TokenType.ACCESS.name());
+        claims.put("sessionId", sessionId);
+        claims.put("jti", UUID.randomUUID().toString());
+        return Jwts.builder()
+                .claims(claims)
+                .subject(user.getUsername())
+                .issuedAt(now)
+                .expiration(new Date(now.getTime() + 60_000))
+                .signWith(JwtUtil.getSigningKey(SECRET))
+                .compact();
+    }
+
+    private String signedTokenWithoutExpiration(JwtUtil.TokenType tokenType) {
+        Date now = new Date();
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("userId", user.getId().toString());
+        claims.put("userAuthority", user.getAuthorities());
+        claims.put("tokenType", tokenType.name());
+        claims.put("sessionId", sessionId.toString());
+        return Jwts.builder()
+                .claims(claims)
+                .id(UUID.randomUUID().toString())
+                .subject(user.getUsername())
+                .issuedAt(now)
+                .signWith(JwtUtil.getSigningKey(SECRET))
+                .compact();
+    }
+
+    private String signedTokenWithMalformedExpiration(JwtUtil.TokenType tokenType) {
+        Date now = new Date();
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("userId", user.getId().toString());
+        claims.put("userAuthority", user.getAuthorities());
+        claims.put("tokenType", tokenType.name());
+        claims.put("sessionId", sessionId.toString());
+        claims.put("exp", "not-a-date");
+        return Jwts.builder()
+                .claims(claims)
+                .id(UUID.randomUUID().toString())
+                .subject(user.getUsername())
+                .issuedAt(now)
                 .signWith(JwtUtil.getSigningKey(SECRET))
                 .compact();
     }

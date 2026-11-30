@@ -2,7 +2,9 @@ package com.kad.jet.security;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.kad.jet.security.service.AuthSessionService;
 import com.kad.jet.security.service.CustomUserDetailsService;
+import com.kad.jet.security.service.AccessTokenRevocationService;
 import com.kad.jet.security.service.JwtFilter;
 import com.kad.jet.security.service.JwtUtil;
 import com.kad.jet.user.model.UserRole;
@@ -33,8 +35,11 @@ class SecurityExceptionHandlingTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
     private CustomUserDetailsService userDetails;
+    private AccessTokenRevocationService accessTokenRevocationService;
+    private AuthSessionService authSessionService;
     private JwtFilter jwtFilter;
     private _User user;
+    private UUID sessionId;
 
     @BeforeEach
     void setUp() {
@@ -44,7 +49,14 @@ class SecurityExceptionHandlingTest {
         util.setJwtAccessKeyExpiration(60_000);
         util.setJwtRefreshTokenKeyExpiration(120_000);
         userDetails = mock(CustomUserDetailsService.class);
-        jwtFilter = new JwtFilter(util, userDetails, objectMapper);
+        accessTokenRevocationService = mock(AccessTokenRevocationService.class);
+        authSessionService = mock(AuthSessionService.class);
+        sessionId = UUID.randomUUID();
+        when(authSessionService.isActive(any(UUID.class), any(UUID.class)))
+                .thenReturn(true);
+        jwtFilter = new JwtFilter(
+                util, userDetails, accessTokenRevocationService,
+                authSessionService, objectMapper);
         user = _User.builder()
                 .id(UUID.randomUUID())
                 .email("user@example.test")
@@ -81,7 +93,8 @@ class SecurityExceptionHandlingTest {
 
     @Test
     void expiredJwtReturns401AndClearsSecurityContext() throws Exception {
-        String token = JwtUtil.jwtBuilder(user, -10_000);
+        String token = JwtUtil.jwtBuilder(
+                user, -10_000, JwtUtil.TokenType.ACCESS, sessionId);
         assertInvalidJwtReturns401("Bearer " + token);
     }
 
@@ -98,7 +111,7 @@ class SecurityExceptionHandlingTest {
 
     @Test
     void validJwtAuthenticatesUserAndContinuesFilterChain() throws Exception {
-        String token = JwtUtil.generateAccessToken(user);
+        String token = JwtUtil.generateAccessToken(user, sessionId);
         MockHttpServletRequest request = request();
         request.addHeader("Authorization", "Bearer " + token);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -109,13 +122,71 @@ class SecurityExceptionHandlingTest {
         assertTrue(SecurityContextHolder.getContext().getAuthentication().isAuthenticated());
         assertSame(user, SecurityContextHolder.getContext().getAuthentication().getPrincipal());
         verify(chain).doFilter(request, response);
+        verify(authSessionService).isActive(sessionId, user.getId());
+    }
+
+    @Test
+    void accessTokenWithMismatchedUserIdReturns401WithoutAuthenticatingSubjectUser()
+            throws Exception {
+        _User subjectUser = _User.builder()
+                .id(UUID.randomUUID())
+                .email("other-user@example.test")
+                .fullName("Other User")
+                .password("unused")
+                .userRole(UserRole.REGISTRAR)
+                .isActive(true)
+                .isBanned(false)
+                .build();
+        when(userDetails.loadUserByUsername(subjectUser.getUsername()))
+                .thenReturn(subjectUser);
+        String token = signedToken(
+                subjectUser, user.getId(), sessionId);
+        MockHttpServletRequest request = request();
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+
+        jwtFilter.doFilter(request, response, chain);
+
+        assertErrorResponse(response, 401, "unauthorized", "invalid or expired access token");
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+        verify(authSessionService).isActive(sessionId, user.getId());
+        verify(userDetails).loadUserByUsername(subjectUser.getUsername());
+        verifyNoInteractions(chain);
+    }
+
+    @Test
+    void accessTokenWithoutJtiIsRejected() throws Exception {
+        assertInvalidJwtReturns401(
+                "Bearer " + signedToken(true, "ACCESS", null));
+        verifyNoInteractions(userDetails);
+    }
+
+    @Test
+    void accessTokenWithMalformedJtiIsRejected() throws Exception {
+        assertInvalidJwtReturns401(
+                "Bearer " + signedToken(true, "ACCESS", "not-a-uuid"));
+        verifyNoInteractions(userDetails);
     }
 
     @Test
     void validRefreshTokenIsRejectedAsAnAccessToken() throws Exception {
         assertInvalidJwtReturns401(
-                "Bearer " + JwtUtil.generateRefreshToken(user));
+                "Bearer " + JwtUtil.generateRefreshToken(user, sessionId));
 
+        verifyNoInteractions(userDetails);
+    }
+
+    @Test
+    void revokedAccessTokenReturns401BeforeAuthentication() throws Exception {
+        String token = JwtUtil.generateAccessToken(user, sessionId);
+        when(accessTokenRevocationService.isRevoked(JwtUtil.extractJti(token)))
+                .thenReturn(true);
+
+        assertInvalidJwtReturns401("Bearer " + token);
+
+        verify(accessTokenRevocationService)
+                .isRevoked(JwtUtil.extractJti(token));
         verifyNoInteractions(userDetails);
     }
 
@@ -136,8 +207,15 @@ class SecurityExceptionHandlingTest {
     }
 
     @Test
+    void accessTokenWithoutExpirationReturns401BeforeLoadingUser() throws Exception {
+        assertInvalidJwtReturns401("Bearer " + signedTokenWithoutExpiration());
+
+        verifyNoInteractions(userDetails);
+    }
+
+    @Test
     void downstreamExceptionIsNotConvertedToInvalidTokenResponse() throws Exception {
-        String token = JwtUtil.generateAccessToken(user);
+        String token = JwtUtil.generateAccessToken(user, sessionId);
         MockHttpServletRequest request = request();
         request.addHeader("Authorization", "Bearer " + token);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -188,10 +266,20 @@ class SecurityExceptionHandlingTest {
     }
 
     private String signedToken(boolean includeType, Object tokenType) {
+        return signedToken(
+                includeType, tokenType, UUID.randomUUID().toString());
+    }
+
+    private String signedToken(
+            boolean includeType, Object tokenType, Object jti) {
         Date now = new Date();
         Map<String, Object> claims = new HashMap<>();
         claims.put("userId", user.getId().toString());
         claims.put("userAuthority", user.getAuthorities());
+        claims.put("sessionId", sessionId.toString());
+        if (jti != null) {
+            claims.put("jti", jti);
+        }
         if (includeType) {
             claims.put("tokenType", tokenType);
         }
@@ -200,6 +288,40 @@ class SecurityExceptionHandlingTest {
                 .subject(user.getUsername())
                 .issuedAt(now)
                 .expiration(new Date(now.getTime() + 60_000))
+                .signWith(JwtUtil.getSigningKey(SECRET))
+                .compact();
+    }
+
+    private String signedToken(
+            _User subjectUser, UUID tokenUserId, UUID tokenSessionId) {
+        Date now = new Date();
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("userId", tokenUserId.toString());
+        claims.put("userAuthority", subjectUser.getAuthorities());
+        claims.put("tokenType", JwtUtil.TokenType.ACCESS.name());
+        claims.put("sessionId", tokenSessionId.toString());
+        return Jwts.builder()
+                .claims(claims)
+                .id(UUID.randomUUID().toString())
+                .subject(subjectUser.getUsername())
+                .issuedAt(now)
+                .expiration(new Date(now.getTime() + 60_000))
+                .signWith(JwtUtil.getSigningKey(SECRET))
+                .compact();
+    }
+
+    private String signedTokenWithoutExpiration() {
+        Date now = new Date();
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("userId", user.getId().toString());
+        claims.put("userAuthority", user.getAuthorities());
+        claims.put("tokenType", JwtUtil.TokenType.ACCESS.name());
+        claims.put("sessionId", sessionId.toString());
+        return Jwts.builder()
+                .claims(claims)
+                .id(UUID.randomUUID().toString())
+                .subject(user.getUsername())
+                .issuedAt(now)
                 .signWith(JwtUtil.getSigningKey(SECRET))
                 .compact();
     }

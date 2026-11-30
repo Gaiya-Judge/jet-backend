@@ -1,9 +1,13 @@
 package com.kad.jet.user.service;
 
 import com.kad.jet.security.model.RefreshToken;
+import com.kad.jet.security.model.AuthSession;
 import com.kad.jet.security.repository.RefreshTokenRepository;
+import com.kad.jet.security.service.AccessTokenRevocationService;
+import com.kad.jet.security.service.AuthSessionService;
 import com.kad.jet.security.service.JwtUtil;
 import com.kad.jet.user.dto.AuthResponse;
+import com.kad.jet.user.dto.LoginRequest;
 import com.kad.jet.user.dto.RefreshTokenRequest;
 import com.kad.jet.user.dto.UsersAccountCreationRequest;
 import com.kad.jet.user.model.UserRole;
@@ -14,12 +18,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -27,9 +33,12 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -42,18 +51,24 @@ class UserAuthServiceImpTest {
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private AuthenticationManager authenticationManager;
     @Mock private RefreshTokenRepository refreshTokenRepository;
+    @Mock private AccessTokenRevocationService accessTokenRevocationService;
+    @Mock private AuthSessionService authSessionService;
     @Mock private ApplicationEventPublisher eventPublisher;
     @Mock private AccountActivationService accountActivationService;
 
     private UserAuthServiceImp service;
+    private UUID sessionId;
 
     @BeforeEach
     void setUp() {
+        sessionId = UUID.randomUUID();
         service = new UserAuthServiceImp(
                 userRepository,
                 passwordEncoder,
                 authenticationManager,
                 refreshTokenRepository,
+                accessTokenRevocationService,
+                authSessionService,
                 eventPublisher,
                 accountActivationService);
     }
@@ -136,6 +151,43 @@ class UserAuthServiceImpTest {
     }
 
     @Test
+    void loginIssuesBothTokenTypesForOnePersistedSessionWithIndependentJtis() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        Authentication authentication = mock(Authentication.class);
+        when(authenticationManager.authenticate(any()))
+                .thenReturn(authentication);
+        when(authentication.isAuthenticated()).thenReturn(true);
+        when(authentication.getPrincipal()).thenReturn(user);
+        when(authSessionService.create(
+                any(UUID.class), eq(user), any(Instant.class)))
+                .thenAnswer(invocation -> activeSession(
+                        user,
+                        invocation.getArgument(0),
+                        invocation.getArgument(2)));
+        when(refreshTokenRepository.save(any(RefreshToken.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        AuthResponse response = service.login(
+                new LoginRequest(user.getEmail(), "password"));
+
+        UUID sessionId = JwtUtil.extractSessionId(response.token());
+        assertEquals(JwtUtil.TokenType.ACCESS,
+                JwtUtil.extractTokenType(response.token()));
+        assertEquals(JwtUtil.TokenType.REFRESH,
+                JwtUtil.extractTokenType(response.refreshToken()));
+        assertEquals(sessionId,
+                JwtUtil.extractSessionId(response.refreshToken()));
+        assertNotEquals(JwtUtil.extractJti(response.token()),
+                JwtUtil.extractJti(response.refreshToken()));
+        verify(authSessionService).create(
+                eq(sessionId), eq(user), any(Instant.class));
+        verify(refreshTokenRepository).save(argThat(token ->
+                sessionId.equals(token.getSession().getId())
+                        && token.getToken().equals(response.refreshToken())));
+    }
+
+    @Test
     void refreshRejectsInactiveAccountWithoutChangingToken() {
         assertRefreshRejectedWithoutChangingToken(false, true, "Account is inactive");
     }
@@ -151,8 +203,14 @@ class UserAuthServiceImpTest {
         user.setIsActive(true);
         user.setIsBanned(false);
         configureJwt();
-        String oldRefreshToken = JwtUtil.generateRefreshToken(user);
-        RefreshToken storedToken = storedToken(user, false, oldRefreshToken);
+        String oldRefreshToken = JwtUtil.generateRefreshToken(user, sessionId);
+        AuthSession session = activeSession(
+                user, sessionId,
+                JwtUtil.extractExpiration(oldRefreshToken).toInstant());
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(session));
+        RefreshToken storedToken = storedToken(
+                user, false, oldRefreshToken, session);
         when(refreshTokenRepository.findByTokenForUpdate(oldRefreshToken))
                 .thenReturn(Optional.of(storedToken));
         when(refreshTokenRepository.save(any(RefreshToken.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -164,6 +222,12 @@ class UserAuthServiceImpTest {
                 JwtUtil.extractTokenType(response.token()));
         assertEquals(JwtUtil.TokenType.REFRESH,
                 JwtUtil.extractTokenType(response.refreshToken()));
+        assertEquals(sessionId, JwtUtil.extractSessionId(response.token()));
+        assertEquals(sessionId, JwtUtil.extractSessionId(response.refreshToken()));
+        assertNotEquals(JwtUtil.extractJti(oldRefreshToken),
+                JwtUtil.extractJti(response.refreshToken()));
+        assertNotEquals(JwtUtil.extractJti(response.token()),
+                JwtUtil.extractJti(response.refreshToken()));
         assertTrue(storedToken.getIsRevoked());
         ArgumentCaptor<RefreshToken> tokens = ArgumentCaptor.forClass(RefreshToken.class);
         verify(refreshTokenRepository, times(2)).save(tokens.capture());
@@ -171,6 +235,9 @@ class UserAuthServiceImpTest {
         assertEquals(response.refreshToken(),
                 tokens.getAllValues().get(1).getToken());
         assertFalse(tokens.getAllValues().get(1).getIsRevoked());
+        assertSame(session, tokens.getAllValues().get(1).getSession());
+        verify(authSessionService).extend(
+                session, JwtUtil.extractExpiration(response.refreshToken()).toInstant());
         verify(refreshTokenRepository).findByTokenForUpdate(oldRefreshToken);
     }
 
@@ -178,8 +245,10 @@ class UserAuthServiceImpTest {
     void refreshRejectsAccessTokenWithoutChangingStoredRefreshToken() {
         _User user = actor(UserRole.STUDENT);
         configureJwt();
-        String accessToken = JwtUtil.generateAccessToken(user);
-        RefreshToken storedToken = storedToken(user, false, "stored-refresh");
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        RefreshToken storedToken = storedToken(
+                user, false, "stored-refresh", activeSession(
+                        user, sessionId, Instant.now().plusSeconds(120)));
 
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,
@@ -211,25 +280,45 @@ class UserAuthServiceImpTest {
     }
 
     @Test
+    void refreshRejectsMissingAndMalformedJti() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String missingJti = signedToken(
+                user, true, JwtUtil.TokenType.REFRESH.name(), null);
+        String malformedJti = signedToken(
+                user, true, JwtUtil.TokenType.REFRESH.name(), "not-a-uuid");
+
+        for (String token : new String[]{missingJti, malformedJti}) {
+            ResponseStatusException exception = assertThrows(
+                    ResponseStatusException.class,
+                    () -> service.refreshToken(refreshRequest(token)));
+            assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
+        }
+
+        verifyNoInteractions(authSessionService, refreshTokenRepository);
+    }
+
+    @Test
     void refreshRejectsPreviouslyRevokedToken() {
         _User user = actor(UserRole.STUDENT);
-        RefreshToken storedToken = storedToken(user, true);
+        AuthSession session = activeSession(
+                user, sessionId, Instant.now().plusSeconds(120));
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(session));
+        RefreshToken storedToken = storedToken(
+                user, true, "valid-refresh", session);
         when(refreshTokenRepository.findByTokenForUpdate("valid-refresh"))
                 .thenReturn(Optional.of(storedToken));
 
         try (MockedStatic<JwtUtil> jwt = mockStatic(JwtUtil.class)) {
-            jwt.when(() -> JwtUtil.extractEmail("valid-refresh")).thenReturn(user.getEmail());
-            jwt.when(() -> JwtUtil.isTokenExpired("valid-refresh")).thenReturn(false);
-            jwt.when(() -> JwtUtil.isTokenType(
-                    "valid-refresh", JwtUtil.TokenType.REFRESH))
-                    .thenReturn(true);
+            stubValidRefreshJwt(jwt, user);
 
             ResponseStatusException exception = assertThrows(
                     ResponseStatusException.class,
                     () -> service.refreshToken(refreshRequest()));
             assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
-            jwt.verify(() -> JwtUtil.generateAccessToken(user), never());
-            jwt.verify(() -> JwtUtil.generateRefreshToken(user), never());
+            jwt.verify(() -> JwtUtil.generateAccessToken(user, sessionId), never());
+            jwt.verify(() -> JwtUtil.generateRefreshToken(user, sessionId), never());
         }
 
         verify(refreshTokenRepository).findByTokenForUpdate("valid-refresh");
@@ -237,16 +326,174 @@ class UserAuthServiceImpTest {
     }
 
     @Test
+    void logoutRevokesAccessAndMatchingRefreshToken() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        String refreshToken = JwtUtil.generateRefreshToken(user, sessionId);
+        AuthSession session = activeSession(
+                user, sessionId,
+                JwtUtil.extractExpiration(refreshToken).toInstant());
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(session));
+        RefreshToken storedToken = storedToken(
+                user, false, refreshToken, session);
+        when(refreshTokenRepository.findByTokenForUpdate(refreshToken))
+                .thenReturn(Optional.of(storedToken));
+
+        service.logout(user, "Bearer " + accessToken, refreshRequest(refreshToken));
+
+        verify(authSessionService).revoke(session);
+        verify(refreshTokenRepository).revokeAllBySessionId(sessionId);
+        verify(refreshTokenRepository, never()).save(any());
+        verify(accessTokenRevocationService).revoke(
+                JwtUtil.extractJti(accessToken),
+                JwtUtil.extractExpiration(accessToken).toInstant());
+    }
+
+    @Test
+    void logoutRejectsAnotherUsersRefreshTokenWithoutRevokingEitherToken() {
+        _User user = actor(UserRole.STUDENT);
+        _User otherUser = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        String otherRefreshToken = JwtUtil.generateRefreshToken(
+                otherUser, UUID.randomUUID());
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> service.logout(
+                        user, "Bearer " + accessToken,
+                        refreshRequest(otherRefreshToken)));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
+        verifyNoInteractions(refreshTokenRepository);
+        verify(accessTokenRevocationService, never()).revoke(any(), any());
+    }
+
+    @Test
+    void logoutRejectsInvalidRefreshTokenWithoutRevokingAccess() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> service.logout(
+                        user, "Bearer " + accessToken,
+                        refreshRequest("not-a-jwt")));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
+        verifyNoInteractions(refreshTokenRepository);
+        verify(accessTokenRevocationService, never()).revoke(any(), any());
+    }
+
+    @Test
+    void logoutRejectsAccessTokenAsRefreshToken() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> service.logout(
+                        user, "Bearer " + accessToken,
+                        refreshRequest(accessToken)));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
+        verifyNoInteractions(refreshTokenRepository);
+        verify(accessTokenRevocationService, never()).revoke(any(), any());
+    }
+
+    @Test
+    void logoutRejectsExpiredRefreshTokenWithoutRevokingAccess() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        String expiredRefreshToken = JwtUtil.jwtBuilder(
+                user, -60_000, JwtUtil.TokenType.REFRESH, sessionId);
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> service.logout(
+                        user, "Bearer " + accessToken,
+                        refreshRequest(expiredRefreshToken)));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
+        verifyNoInteractions(refreshTokenRepository);
+        verify(accessTokenRevocationService, never()).revoke(any(), any());
+    }
+
+    @Test
+    void logoutRejectsMissingPersistedRefreshRecordWithoutRevokingSessionOrAccessToken() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        String refreshToken = JwtUtil.generateRefreshToken(user, sessionId);
+        AuthSession session = activeSession(
+                user, sessionId,
+                JwtUtil.extractExpiration(refreshToken).toInstant());
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(session));
+        when(refreshTokenRepository.findByTokenForUpdate(refreshToken))
+                .thenReturn(Optional.empty());
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> service.logout(
+                        user, "Bearer " + accessToken,
+                        refreshRequest(refreshToken)));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
+        assertNull(session.getRevokedAt());
+        verify(authSessionService, never()).revoke(any());
+        verify(refreshTokenRepository).findByTokenForUpdate(refreshToken);
+        verify(refreshTokenRepository, never()).revokeAllBySessionId(any());
+        verify(accessTokenRevocationService, never()).revoke(any(), any());
+    }
+
+    @Test
+    void logoutRevokesSessionFamilyWhenPersistedRefreshRecordIsAlreadyRevoked() {
+        _User user = actor(UserRole.STUDENT);
+        configureJwt();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        String refreshToken = JwtUtil.generateRefreshToken(user, sessionId);
+        AuthSession session = activeSession(
+                user, sessionId,
+                JwtUtil.extractExpiration(refreshToken).toInstant());
+        RefreshToken alreadyRevoked = storedToken(
+                user, true, refreshToken, session);
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(session));
+        when(refreshTokenRepository.findByTokenForUpdate(refreshToken))
+                .thenReturn(Optional.of(alreadyRevoked));
+
+        service.logout(
+                user, "Bearer " + accessToken, refreshRequest(refreshToken));
+
+        InOrder lockOrder = inOrder(authSessionService, refreshTokenRepository);
+        lockOrder.verify(authSessionService).findByIdForUpdate(sessionId);
+        lockOrder.verify(refreshTokenRepository)
+                .findByTokenForUpdate(refreshToken);
+        verify(authSessionService).revoke(session);
+        verify(refreshTokenRepository).revokeAllBySessionId(sessionId);
+        verify(accessTokenRevocationService).revoke(
+                JwtUtil.extractJti(accessToken),
+                JwtUtil.extractExpiration(accessToken).toInstant());
+        verify(refreshTokenRepository, never()).save(any());
+    }
+
+    @Test
     void refreshRejectsUnknownSubmittedCredentialAsUnauthorized() {
+        _User user = actor(UserRole.STUDENT);
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(activeSession(
+                        user, sessionId, Instant.now().plusSeconds(120))));
         when(refreshTokenRepository.findByTokenForUpdate("valid-refresh"))
                 .thenReturn(Optional.empty());
 
         try (MockedStatic<JwtUtil> jwt = mockStatic(JwtUtil.class)) {
-            jwt.when(() -> JwtUtil.extractEmail("valid-refresh")).thenReturn("actor@example.test");
-            jwt.when(() -> JwtUtil.isTokenExpired("valid-refresh")).thenReturn(false);
-            jwt.when(() -> JwtUtil.isTokenType(
-                    "valid-refresh", JwtUtil.TokenType.REFRESH))
-                    .thenReturn(true);
+            stubValidRefreshJwt(jwt, user);
 
             ResponseStatusException exception = assertThrows(
                     ResponseStatusException.class,
@@ -267,16 +514,17 @@ class UserAuthServiceImpTest {
         _User user = actor(UserRole.STUDENT);
         user.setIsActive(active);
         user.setIsBanned(!unbanned);
-        RefreshToken storedToken = storedToken(user, false);
+        AuthSession session = activeSession(
+                user, sessionId, Instant.now().plusSeconds(120));
+        when(authSessionService.findByIdForUpdate(sessionId))
+                .thenReturn(Optional.of(session));
+        RefreshToken storedToken = storedToken(
+                user, false, "valid-refresh", session);
         when(refreshTokenRepository.findByTokenForUpdate("valid-refresh"))
                 .thenReturn(Optional.of(storedToken));
 
         try (MockedStatic<JwtUtil> jwt = mockStatic(JwtUtil.class)) {
-            jwt.when(() -> JwtUtil.extractEmail("valid-refresh")).thenReturn(user.getEmail());
-            jwt.when(() -> JwtUtil.isTokenExpired("valid-refresh")).thenReturn(false);
-            jwt.when(() -> JwtUtil.isTokenType(
-                    "valid-refresh", JwtUtil.TokenType.REFRESH))
-                    .thenReturn(true);
+            stubValidRefreshJwt(jwt, user);
 
             ResponseStatusException exception = assertThrows(
                     ResponseStatusException.class,
@@ -284,8 +532,8 @@ class UserAuthServiceImpTest {
 
             assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatusCode());
             assertTrue(exception.getReason().contains(expectedMessage));
-            jwt.verify(() -> JwtUtil.generateAccessToken(user), never());
-            jwt.verify(() -> JwtUtil.generateRefreshToken(user), never());
+            jwt.verify(() -> JwtUtil.generateAccessToken(user, sessionId), never());
+            jwt.verify(() -> JwtUtil.generateRefreshToken(user, sessionId), never());
         }
 
         assertFalse(storedToken.getIsRevoked());
@@ -320,19 +568,60 @@ class UserAuthServiceImpTest {
     }
 
     private RefreshToken storedToken(_User user, boolean revoked) {
-        return storedToken(user, revoked, "valid-refresh");
+        return storedToken(
+                user, revoked, "valid-refresh",
+                activeSession(user, sessionId, Instant.now().plusSeconds(120)));
     }
 
     private RefreshToken storedToken(
             _User user,
             boolean revoked,
             String token) {
+        return storedToken(
+                user, revoked, token,
+                activeSession(user, sessionId, Instant.now().plusSeconds(120)));
+    }
+
+    private RefreshToken storedToken(
+            _User user,
+            boolean revoked,
+            String token,
+            AuthSession session) {
         return RefreshToken.builder()
                 .user(user)
+                .session(session)
                 .token(token)
                 .expiresAt(new Date(System.currentTimeMillis() + 60_000))
                 .isRevoked(revoked)
                 .build();
+    }
+
+    private AuthSession activeSession(
+            _User user, UUID id, Instant expiresAt) {
+        return AuthSession.builder()
+                .id(id)
+                .user(user)
+                .expiresAt(expiresAt)
+                .build();
+    }
+
+    private void stubValidRefreshJwt(
+            MockedStatic<JwtUtil> jwt, _User user) {
+        jwt.when(() -> JwtUtil.extractEmail("valid-refresh"))
+                .thenReturn(user.getEmail());
+        jwt.when(() -> JwtUtil.extractJti("valid-refresh"))
+                .thenReturn(UUID.randomUUID());
+        jwt.when(() -> JwtUtil.extractSessionId("valid-refresh"))
+                .thenReturn(sessionId);
+        jwt.when(() -> JwtUtil.extractUserId("valid-refresh"))
+                .thenReturn(user.getId());
+        jwt.when(() -> JwtUtil.extractExpiration("valid-refresh"))
+                .thenReturn(new Date(System.currentTimeMillis() + 60_000));
+        jwt.when(() -> JwtUtil.isTokenExpired("valid-refresh"))
+                .thenReturn(false);
+        jwt.when(() -> JwtUtil.isTokenType(
+                "valid-refresh", JwtUtil.TokenType.REFRESH))
+                .thenReturn(true);
     }
 
     private void configureJwt() {
@@ -346,10 +635,23 @@ class UserAuthServiceImpTest {
             _User user,
             boolean includeType,
             Object tokenType) {
+        return signedToken(
+                user, includeType, tokenType, UUID.randomUUID().toString());
+    }
+
+    private String signedToken(
+            _User user,
+            boolean includeType,
+            Object tokenType,
+            Object jti) {
         Date now = new Date();
         Map<String, Object> claims = new HashMap<>();
         claims.put("userId", user.getId().toString());
         claims.put("userAuthority", user.getAuthorities());
+        claims.put("sessionId", sessionId.toString());
+        if (jti != null) {
+            claims.put("jti", jti);
+        }
         if (includeType) {
             claims.put("tokenType", tokenType);
         }

@@ -26,6 +26,10 @@ public class RefreshToken {
     @JoinColumn(name = "user_id", nullable = false)
     private _User user;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "session_id", nullable = false)
+    private AuthSession session;
+
     @Column(nullable = false, unique = true, columnDefinition = "TEXT")
     private String token;
 
@@ -38,5 +42,14 @@ public class RefreshToken {
     @CreationTimestamp
     @Column(updatable = false)
     private LocalDateTime createdAt;
+
+    @PrePersist
+    @PreUpdate
+    private void requireSession() {
+        if (session == null) {
+            throw new IllegalStateException(
+                    "Refresh tokens must belong to an authentication session");
+        }
+    }
 
 }

@@ -38,6 +38,15 @@ public class UserController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(
+            @AuthenticationPrincipal _User currentUser,
+            @RequestHeader("Authorization") String authorizationHeader,
+            @RequestBody @Valid RefreshTokenRequest request) {
+        authService.logout(currentUser, authorizationHeader, request);
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/activate")
     public ResponseEntity<?> activate(@RequestBody @Valid ActivateAccountRequest request) {
         accountActivationService.activate(request);

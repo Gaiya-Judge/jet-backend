@@ -3,6 +3,8 @@ package com.kad.jet.registration.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kad.jet.registration.service.RegistrationService;
 import com.kad.jet.security.SecurityConfig;
+import com.kad.jet.security.service.AuthSessionService;
+import com.kad.jet.security.service.AccessTokenRevocationService;
 import com.kad.jet.security.service.CustomUserDetailsService;
 import com.kad.jet.security.service.JwtFilter;
 import com.kad.jet.security.service.JwtUtil;
@@ -29,12 +31,20 @@ class RegistrationBulkRequestValidationTest {
     @Autowired private ObjectMapper objectMapper;
     @MockitoBean private RegistrationService registrationService;
     @MockitoBean private CustomUserDetailsService customUserDetails;
+    @MockitoBean private AccessTokenRevocationService accessTokenRevocationService;
+    @MockitoBean private AuthSessionService authSessionService;
 
     @TestConfiguration
     static class TestBeans {
         @Bean
-        JwtFilter jwtFilter(CustomUserDetailsService userDetails, ObjectMapper objectMapper) {
-            return new JwtFilter(new JwtUtil(), userDetails, objectMapper);
+        JwtFilter jwtFilter(
+                CustomUserDetailsService userDetails,
+                AccessTokenRevocationService accessTokenRevocationService,
+                AuthSessionService authSessionService,
+                ObjectMapper objectMapper) {
+            return new JwtFilter(
+                    new JwtUtil(), userDetails, accessTokenRevocationService,
+                    authSessionService, objectMapper);
         }
     }
 

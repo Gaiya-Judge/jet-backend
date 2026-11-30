@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -26,6 +27,8 @@ public class JwtFilter extends OncePerRequestFilter {
 
     private final JwtUtil jwtUtil;
     private final CustomUserDetailsService customUserDetails;
+    private final AccessTokenRevocationService accessTokenRevocationService;
+    private final AuthSessionService authSessionService;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -43,8 +46,17 @@ public class JwtFilter extends OncePerRequestFilter {
         final String jwt = authHeader.substring(7);
 
         final String email;
+        final UUID userId;
         try {
             if (!JwtUtil.isTokenType(jwt, JwtUtil.TokenType.ACCESS)) {
+                writeInvalidTokenResponse(request, response, null);
+                return;
+            }
+            UUID jti = JwtUtil.extractJti(jwt);
+            UUID sessionId = JwtUtil.extractSessionId(jwt);
+            userId = JwtUtil.extractUserId(jwt);
+            if (accessTokenRevocationService.isRevoked(jti)
+                    || !authSessionService.isActive(sessionId, userId)) {
                 writeInvalidTokenResponse(request, response, null);
                 return;
             }
@@ -76,7 +88,8 @@ public class JwtFilter extends OncePerRequestFilter {
                 return;
             }
 
-            if (!tokenValid || !user.isEnabled() || !user.isAccountNonLocked()) {
+            if (!tokenValid || !userId.equals(user.getId())
+                    || !user.isEnabled() || !user.isAccountNonLocked()) {
                 writeInvalidTokenResponse(request, response, null);
                 return;
             }
