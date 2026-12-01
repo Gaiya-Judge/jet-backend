@@ -103,7 +103,9 @@ public class NotificationEventListener {
                     NotificationType.PAYMENT_VERIFIED,
                     "Payment Verified",
                     "Your payment of ₦" + event.amount() +
-                            " has been verified and applied to your tuition account.",
+                            (event.appliedToAccount()
+                                ? " has been verified and applied to your tuition account."
+                                : " has been verified but was not applied to your tuition account."),
                     "TUITION_ACCOUNT",
                     event.tuitionAccountId()
             );
@@ -258,9 +260,9 @@ public class NotificationEventListener {
                     newUser,
                     adminActor,
                     NotificationType.ACCOUNT_CREATED,
-                    "Welcome to JET",
-                    "Your account has been created. " +
-                            "Please log in and change your password.",
+                    "Your JET account is awaiting activation",
+                    "An activation email has been queued for your registered address. " +
+                            "Create your password using the activation link to access JET.",
                     "USER",
                     event.newUserId()
             );
@@ -692,7 +694,9 @@ public class NotificationEventListener {
                     NotificationType.PAYMENT_VERIFIED,
                     "Payment Verified",
                     "Your payment of ₦" + event.amount() +
-                            " has been verified and applied to your tuition account.",
+                            (event.appliedToAccount()
+                                ? " has been verified and applied to your tuition account."
+                                : " has been verified but was not applied to your tuition account."),
                     "TUITION_ACCOUNT",
                     event.tuitionAccountId()
             );

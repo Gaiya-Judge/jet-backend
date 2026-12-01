@@ -2,11 +2,13 @@ package com.kad.jet.registration.service;
 
 import com.kad.jet.config.SystemConfigKeys;
 import com.kad.jet.config.service.SystemConfigService;
+import com.kad.jet.exception.CarryoverCreditLimitException;
 import com.kad.jet.course.model.Course;
 import com.kad.jet.course.repository.CourseRepository;
 import com.kad.jet.finance.model.*;
 import com.kad.jet.finance.repository.AdminChargeRepository;
 import com.kad.jet.finance.repository.FeeStructureRepository;
+import com.kad.jet.finance.repository.WaiverRepository;
 import com.kad.jet.notification.event.AddDropCourseEvent;
 import com.kad.jet.notification.event.RegistrationApprovedEvent;
 import com.kad.jet.notification.event.RegistrationRejectedEvent;
@@ -65,6 +67,7 @@ public class RegistrationServiceImp implements RegistrationService{
     private final TuitionAccountRepository tuitionRepository;
     private final FeeStructureRepository feeStructureRepository;
     private final AdminChargeRepository adminChargeRepository;
+    private final WaiverRepository waiverRepository;
     private final CreditBalanceRepository creditBalanceRepository;
     private final UserRepository userRepository;
     private final SystemConfigService systemConfigService;
@@ -81,7 +84,7 @@ public class RegistrationServiceImp implements RegistrationService{
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.STUDENT,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
@@ -139,7 +142,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.REGISTRAR, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN, UserRole.BURSAR)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Registration registration = findById(id);
@@ -156,11 +159,12 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.DEAN, UserRole.REGISTRAR,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN, UserRole.BURSAR)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
-        return registrationRepository.findAll(pageable)
-                .map(this::buildResponse);
+        Page<Registration> registrations = registrationRepository.findAll(pageable);
+        Map<UUID, UUID> tuitionIds = tuitionAccountIds(registrations.getContent());
+        return registrations.map(registration -> buildResponse(registration, tuitionIds));
     }
 
     @Override
@@ -168,13 +172,13 @@ public class RegistrationServiceImp implements RegistrationService{
 
         if (!RoleChecker.is_dean(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
-        return registrationRepository
-                .findByStatus(
-                        RegistrationStatus.PENDING_DEAN, pageable)
-                .map(this::buildResponse);
+        Page<Registration> registrations = registrationRepository
+                .findByStatus(RegistrationStatus.PENDING_DEAN, pageable);
+        Map<UUID, UUID> tuitionIds = tuitionAccountIds(registrations.getContent());
+        return registrations.map(registration -> buildResponse(registration, tuitionIds));
     }
 
     @Override
@@ -182,14 +186,12 @@ public class RegistrationServiceImp implements RegistrationService{
 
         if (!RoleChecker.is_student(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
-        return registrationRepository
-                .findByStudentId(currentUser.getId())
-                .stream()
-                .map(this::buildResponse)
-                .toList();
+        List<Registration> registrations = registrationRepository.findByStudentId(currentUser.getId());
+        Map<UUID, UUID> tuitionIds = tuitionAccountIds(registrations);
+        return registrations.stream().map(registration -> buildResponse(registration, tuitionIds)).toList();
     }
 
     @Override
@@ -202,7 +204,7 @@ public class RegistrationServiceImp implements RegistrationService{
 
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.STUDENT, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
@@ -236,11 +238,18 @@ public class RegistrationServiceImp implements RegistrationService{
                         HttpStatus.NOT_FOUND,
                         "student profile not found"));
 
-        // Run all course validations
-        validateCourseForRegistration(course, studentProfile, registration, registrationId,false);
-
         boolean carryover = isCarryoverEligible(registration.getStudent(), course,
                 registration.getSemester());
+
+        // Ensure currently outstanding compulsory carryovers are present
+        // before validating an ordinary course addition.
+        if (!carryover) {
+            autoAddCarryoverCourses(registration, registration.getStudent());
+        }
+
+        // Run all course validations
+        validateCourseForRegistration(course, studentProfile, registration,
+                registrationId, carryover);
 
         // Add the course
         RegistrationItem item = RegistrationItem.builder()
@@ -268,7 +277,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.STUDENT, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Registration registration = findById(registrationId);
@@ -314,7 +323,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.REGISTRAR, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Registration registration = findById(registrationId);
@@ -340,7 +349,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.STUDENT, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
@@ -391,7 +400,7 @@ public class RegistrationServiceImp implements RegistrationService{
 
         if (!RoleChecker.is_dean(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Registration registration = findById(registrationId);
@@ -445,7 +454,7 @@ public class RegistrationServiceImp implements RegistrationService{
     public RegistrationResponse rejectRegistration(_User currentUser, UUID registrationId, DeanReviewRequest request) {
         if (!RoleChecker.is_dean(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Registration registration = findById(registrationId);
@@ -493,7 +502,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.STUDENT, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Registration registration = findById(registrationId);
@@ -575,7 +584,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.STUDENT, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
@@ -600,6 +609,11 @@ public class RegistrationServiceImp implements RegistrationService{
                             "current status: " + registration.getStatus());
         }
 
+        // Synchronize compulsory carryovers before processing requested courses,
+        // so request ordering cannot consume units needed by required courses.
+        Set<UUID> synchronizedCarryoverIds = autoAddCarryoverCourses(
+                registration, registration.getStudent());
+
         // Get student profile once — reused for all course checks
         StudentProfile studentProfile = getStudentProfile(
                 registration.getStudent().getId());
@@ -609,6 +623,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 new ArrayList<>();
 
         int totalUnitsAddedThisCall = 0;
+        Set<UUID> reportedAddedIds = new HashSet<>();
 
         for (UUID courseId : request.getCourseIds()) {
 
@@ -631,28 +646,33 @@ public class RegistrationServiceImp implements RegistrationService{
                     continue;
                 }
 
-                // Semester type check
-                // Summer accepts courses only when they are outstanding carryovers.
-                validateSummerCourseEligibility(course, registration);
-                if (registration.getSemester().getSemesterType()
-                        != SemesterType.SUMMER) {
-                    if (course.getSemesterType() !=
-                            registration.getSemester()
-                                    .getSemesterType()) {
-                        failed.add(buildFailedCourse(courseId,
-                                course.getCourseCode(),
-                                "course " + course.getCourseCode() +
-                                        " belongs to " +
-                                        course.getSemesterType() +
-                                        " semester. current semester is " +
-                                        registration.getSemester()
-                                                .getSemesterType()));
-                        continue;
-                    }
+                // Classification uses the course's original semester and the
+                // student's outstanding grade history before ordinary-only checks.
+                boolean carryover = isCarryoverEligible(
+                        registration.getStudent(), course,
+                        registration.getSemester());
+
+                if (registration.getSemester().getSemesterType() == SemesterType.SUMMER
+                        && !carryover) {
+                    failed.add(buildFailedCourse(courseId,
+                            course.getCourseCode(),
+                            "SUMMER registration accepts carryover courses only"));
+                    continue;
+                }
+                if (registration.getSemester().getSemesterType() != SemesterType.SUMMER
+                        && course.getSemesterType()
+                        != registration.getSemester().getSemesterType()) {
+                    failed.add(buildFailedCourse(courseId,
+                            course.getCourseCode(),
+                            "course " + course.getCourseCode() +
+                                    " belongs to " + course.getSemesterType() +
+                                    " semester. current semester is " +
+                                    registration.getSemester().getSemesterType()));
+                    continue;
                 }
 
                 // Department restriction check
-                if (course.getIsDepartmentRestricted()) {
+                if (!carryover && course.getIsDepartmentRestricted()) {
                     UUID studentDeptId = studentProfile
                             .getDepartment().getId();
                     UUID courseDeptId = course
@@ -673,6 +693,11 @@ public class RegistrationServiceImp implements RegistrationService{
                 if (registrationItemRepository
                         .existsByRegistrationIdAndCourseId(
                                 registrationId, courseId)) {
+                    if (synchronizedCarryoverIds.contains(courseId)
+                            && reportedAddedIds.add(courseId)) {
+                        added.add(courseId);
+                        continue;
+                    }
                     failed.add(buildFailedCourse(courseId,
                             course.getCourseCode(),
                             "course already added " +
@@ -700,9 +725,6 @@ public class RegistrationServiceImp implements RegistrationService{
                 }
 
                 // All checks passed — add the course
-                boolean carryover = isCarryoverEligible(
-                        registration.getStudent(), course,
-                        registration.getSemester());
                 RegistrationItem item = RegistrationItem.builder()
                         .registration(registration)
                         .course(course)
@@ -712,6 +734,7 @@ public class RegistrationServiceImp implements RegistrationService{
 
                 registrationItemRepository.save(item);
                 added.add(courseId);
+                reportedAddedIds.add(courseId);
                 totalUnitsAddedThisCall += course.getCreditUnits();
 
             } catch (ResponseStatusException e) {
@@ -747,7 +770,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 UserRole.STUDENT, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
@@ -759,6 +782,13 @@ public class RegistrationServiceImp implements RegistrationService{
                     HttpStatus.BAD_REQUEST,
                     "assist reason is required");
         }
+
+        TuitionAccount account = tuitionRepository
+                .findByRegistrationIdWithLock(registrationId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "tuition account not found for this registration"));
+        BigDecimal previousTotalDue = account.getTotalDue();
 
         Registration registration = findById(registrationId);
 
@@ -787,19 +817,15 @@ public class RegistrationServiceImp implements RegistrationService{
         StudentProfile studentProfile = getStudentProfile(
                 registration.getStudent().getId());
 
-        // Run all course validations
-        // false = not a carryover so all checks apply
-        validateCourseForRegistration(
-                course, studentProfile, registration,
-                registrationId, false);
-
-        // Get tuition account before changes
-        TuitionAccount account = getTuitionAccount(registrationId);
-        BigDecimal previousTotalDue = account.getTotalDue();
-
-        // Add the course to registration
         boolean carryover = isCarryoverEligible(registration.getStudent(), course,
                 registration.getSemester());
+
+        // Run all course validations
+        validateCourseForRegistration(
+                course, studentProfile, registration,
+                registrationId, carryover);
+
+        // Add the course to registration
         RegistrationItem item = RegistrationItem.builder()
                 .registration(registration)
                 .course(course)
@@ -828,6 +854,8 @@ public class RegistrationServiceImp implements RegistrationService{
         // Recalculate tuition — adding units increases the bill
         BigDecimal additionalTuition = recalculateTuitionForAddDrop(
                 account, registration, studentProfile);
+
+        reconcileCurrentSemesterCredit(registration, account);
 
         BigDecimal newTotalDue = account.getTotalDue();
         BigDecimal difference = newTotalDue.subtract(previousTotalDue);
@@ -862,7 +890,7 @@ public class RegistrationServiceImp implements RegistrationService{
                     UserRole.STUDENT, UserRole.IT_ADMIN,
                     UserRole.SUPER_ADMIN)) {
                 throw new ResponseStatusException(
-                        HttpStatus.UNAUTHORIZED, "unauthorized request");
+                        currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
             }
 
             boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
@@ -874,6 +902,13 @@ public class RegistrationServiceImp implements RegistrationService{
                         HttpStatus.BAD_REQUEST,
                         "assist reason is required");
             }
+
+            TuitionAccount account = tuitionRepository
+                    .findByRegistrationIdWithLock(registrationId)
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "tuition account not found for this registration"));
+            BigDecimal previousTotalDue = account.getTotalDue();
 
             Registration registration = findById(registrationId);
 
@@ -902,7 +937,8 @@ public class RegistrationServiceImp implements RegistrationService{
                             "course not found in this registration"));
 
             // Carryover courses cannot be dropped
-            if (!item.getIsDroppable()) {
+            if (Boolean.TRUE.equals(item.getIsCarryOver())
+                    || !Boolean.TRUE.equals(item.getIsDroppable())) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
                         "carryover courses cannot be dropped");
@@ -922,10 +958,6 @@ public class RegistrationServiceImp implements RegistrationService{
                                 "total credit units to " + newTotalUnits +
                                 " which is below the minimum of " + minUnits);
             }
-
-            // Get tuition account before changes
-            TuitionAccount account = getTuitionAccount(registrationId);
-            BigDecimal previousTotalDue = account.getTotalDue();
 
             String courseCode = item.getCourse().getCourseCode();
             int droppedUnits = item.getCourse().getCreditUnits();
@@ -954,34 +986,18 @@ public class RegistrationServiceImp implements RegistrationService{
             recalculateTuitionForAddDrop(
                     account, registration, studentProfile);
 
-        //refresh to avoid stale balance
-        account = getTuitionAccount(registrationId);
-
         BigDecimal newTotalDue = account.getTotalDue();
 
 
         // Credit is based on what student actually PAID
         // vs what they now OWE after the drop
         // Not just the difference in totalDue
-        BigDecimal creditToGenerate = BigDecimal.ZERO;
-
         BigDecimal refundAmount = previousTotalDue
                 .subtract(newTotalDue);
 
-        if (account.getTotalPaid().compareTo(newTotalDue) > 0) {
-            // Student paid more than they now owe
-            // The excess becomes a credit for next semester
-            creditToGenerate = account.getTotalPaid()
-                    .subtract(newTotalDue);
-        }
+        BigDecimal creditToGenerate = reconcileCurrentSemesterCredit(registration, account);
 
-        // Create credit balance only if student actually overpaid
         if (creditToGenerate.compareTo(BigDecimal.ZERO) > 0) {
-            createCreditBalance(
-                    registration.getStudent(),
-                    registration.getSemester(),
-                    creditToGenerate);
-
             log.info("Credit balance of ₦{} created for student {} " +
                             "after dropping course {} during add/drop",
                     creditToGenerate,
@@ -1077,7 +1093,21 @@ public class RegistrationServiceImp implements RegistrationService{
         }
     }
 
-    void autoAddCarryoverCourses(Registration registration, _User student) {
+    Set<UUID> autoAddCarryoverCourses(Registration registration, _User student) {
+
+        List<RegistrationItem> existingItems = registrationItemRepository
+                .findByRegistrationId(registration.getId());
+        Set<UUID> existingCourseIds = existingItems.stream()
+                .map(item -> item.getCourse().getId())
+                .collect(Collectors.toSet());
+        Map<UUID, RegistrationItem> existingItemsByCourse = existingItems.stream()
+                .collect(Collectors.toMap(item -> item.getCourse().getId(), item -> item,
+                        (first, duplicate) -> first));
+        Map<UUID, Course> compulsoryCarryovers = new LinkedHashMap<>();
+        existingItems.stream()
+                .filter(item -> Boolean.TRUE.equals(item.getIsCarryOver()))
+                .forEach(item -> compulsoryCarryovers.put(
+                        item.getCourse().getId(), item.getCourse()));
 
         List<StudentGrade> studentGrades = studentGradeRepository
                 .findByStudentId(student.getId());
@@ -1085,10 +1115,13 @@ public class RegistrationServiceImp implements RegistrationService{
                 .filter(g -> FAILING_GRADES.contains(g.getGrade()))
                 .toList();
 
-        if (failedGrades.isEmpty()) return;
+        if (failedGrades.isEmpty() && compulsoryCarryovers.isEmpty()) return Set.of();
 
-        int totalCarryoverUnits = 0;
+        List<Course> missingCarryovers = new ArrayList<>();
+        List<RegistrationItem> carryoversToPromote = new ArrayList<>();
         Set<UUID> addedCourseIds = new HashSet<>();
+
+        StudentProfile studentProfile = getStudentProfile(student.getId());
 
         for (StudentGrade failedGrade : failedGrades) {
             UUID courseId = failedGrade.getCourse().getId();
@@ -1100,26 +1133,67 @@ public class RegistrationServiceImp implements RegistrationService{
 
             if (!isOutstandingCarryover(studentGrades, courseId)) continue;
 
-            if (registrationItemRepository
-                    .existsByRegistrationIdAndCourseId(
-                            registration.getId(), courseId)) continue;
+            Course course = failedGrade.getCourse();
+            if (!course.getLevel().equals(studentProfile.getLevel())) continue;
 
+            compulsoryCarryovers.putIfAbsent(courseId, course);
+            RegistrationItem existingItem = existingItemsByCourse.get(courseId);
+            if (existingItem != null
+                    && !Boolean.TRUE.equals(existingItem.getIsCarryOver())) {
+                carryoversToPromote.add(existingItem);
+            }
+            boolean alreadyRegistered = existingCourseIds.contains(courseId)
+                    || registrationItemRepository.existsByRegistrationIdAndCourseId(
+                    registration.getId(), courseId);
+            if (!alreadyRegistered) {
+                missingCarryovers.add(course);
+            }
+        }
+
+        if (compulsoryCarryovers.isEmpty()) return Set.of();
+
+        int totalCarryoverUnits = compulsoryCarryovers.values().stream()
+                .mapToInt(Course::getCreditUnits)
+                .sum();
+        int maximumCreditUnits = getMaxCreditUnits();
+        if (totalCarryoverUnits > maximumCreditUnits) {
+            List<CarryoverCreditLimitException.CourseDetail> details =
+                    compulsoryCarryovers.values().stream()
+                            .map(course -> new CarryoverCreditLimitException.CourseDetail(
+                                    course.getId(), course.getCourseCode(),
+                                    course.getTitle(), course.getCreditUnits()))
+                            .toList();
+            throw new CarryoverCreditLimitException(maximumCreditUnits,
+                    totalCarryoverUnits, details);
+        }
+
+        Set<UUID> newlySynchronizedIds = new LinkedHashSet<>();
+        for (RegistrationItem item : carryoversToPromote) {
+            item.setIsCarryOver(true);
+            item.setIsDroppable(false);
+            registrationItemRepository.save(item);
+            newlySynchronizedIds.add(item.getCourse().getId());
+        }
+        for (Course course : missingCarryovers) {
             RegistrationItem item = RegistrationItem.builder()
                     .registration(registration)
-                    .course(failedGrade.getCourse())
+                    .course(course)
                     .isCarryOver(true)
                     .isDroppable(false)
                     .build();
-
             registrationItemRepository.save(item);
-            totalCarryoverUnits += failedGrade
-                    .getCourse().getCreditUnits();
+            newlySynchronizedIds.add(course.getId());
         }
 
-        registration.setTotalCreditUnits(
-                registration.getTotalCreditUnits()
-                        + totalCarryoverUnits);
-        registrationRepository.save(registration);
+        int newlyAddedUnits = missingCarryovers.stream()
+                .mapToInt(Course::getCreditUnits)
+                .sum();
+        if (newlyAddedUnits > 0) {
+            registration.setTotalCreditUnits(
+                    registration.getTotalCreditUnits() + newlyAddedUnits);
+            registrationRepository.save(registration);
+        }
+        return newlySynchronizedIds;
     }
 
     private RegistrationItemResponse toItemResponse(
@@ -1138,6 +1212,10 @@ public class RegistrationServiceImp implements RegistrationService{
 
     private RegistrationResponse buildResponse(
             Registration registration) {
+        return buildResponse(registration, tuitionAccountIds(List.of(registration)));
+    }
+
+    private RegistrationResponse buildResponse(Registration registration, Map<UUID, UUID> tuitionIds) {
 
         List<RegistrationItemResponse> courses =
                 registrationItemRepository
@@ -1152,7 +1230,16 @@ public class RegistrationServiceImp implements RegistrationService{
                 .orElse("N/A");
 
         return RegistrationMapper.toDto(
-                registration, matricNumber, courses);
+                registration, matricNumber, courses, tuitionIds.get(registration.getId()));
+    }
+
+    private Map<UUID, UUID> tuitionAccountIds(List<Registration> registrations) {
+        if (registrations.isEmpty()) return Map.of();
+        return tuitionRepository.findByRegistrationIdIn(
+                        registrations.stream().map(Registration::getId).toList())
+                .stream()
+                .collect(Collectors.toMap(account -> account.getRegistration().getId(),
+                        account -> account.getId()));
     }
 
     void validateCourseForRegistration(Course course, StudentProfile studentProfile, Registration registration,
@@ -1461,8 +1548,11 @@ public class RegistrationServiceImp implements RegistrationService{
         account.setTotalDue(newTotalDue);
 
         // Recalculate minimum payment
-        int minPercentage = systemConfigService.getIntValue(
-                SystemConfigKeys.MIN_PAYMENT_PERCENTAGE);
+        int minPercentage = waiverRepository
+                .findByTuitionAccountId(account.getId())
+                .map(Waiver::getAllowedPaymentPercentage)
+                .orElseGet(() -> systemConfigService.getIntValue(
+                        SystemConfigKeys.MIN_PAYMENT_PERCENTAGE));
 
         BigDecimal newMinimumPayment = newTotalDue
                 .multiply(BigDecimal.valueOf(minPercentage))
@@ -1501,6 +1591,63 @@ public class RegistrationServiceImp implements RegistrationService{
         tuitionRepository.save(account);
 
         return newTotalDue;
+    }
+
+    private BigDecimal reconcileCurrentSemesterCredit(
+            Registration registration,
+            TuitionAccount account) {
+
+        List<CreditBalance> semesterCredits = creditBalanceRepository
+                .findByStudentIdAndSourceSemesterId(
+                        registration.getStudent().getId(),
+                        registration.getSemester().getId());
+
+        BigDecimal appliedCredit = semesterCredits.stream()
+                .filter(credit -> Boolean.TRUE.equals(credit.getIsApplied()))
+                .map(CreditBalance::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        List<CreditBalance> availableCredits = semesterCredits.stream()
+                .filter(credit -> !Boolean.TRUE.equals(credit.getIsApplied()))
+                .toList();
+
+        BigDecimal targetAvailableCredit = account.getTotalPaid()
+                .subtract(account.getTotalDue())
+                .subtract(appliedCredit)
+                .max(BigDecimal.ZERO);
+
+        BigDecimal existingAvailableCredit = availableCredits.stream()
+                .map(CreditBalance::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+        BigDecimal creditDifference = targetAvailableCredit.subtract(existingAvailableCredit);
+        if (creditDifference.compareTo(BigDecimal.ZERO) > 0) {
+            if (availableCredits.isEmpty()) {
+                createCreditBalance(
+                        registration.getStudent(),
+                        registration.getSemester(),
+                        creditDifference);
+            } else {
+                CreditBalance credit = availableCredits.get(0);
+                credit.setAmount(credit.getAmount().add(creditDifference));
+                creditBalanceRepository.save(credit);
+            }
+        } else if (creditDifference.compareTo(BigDecimal.ZERO) < 0) {
+            BigDecimal excessCredit = creditDifference.abs();
+            for (CreditBalance credit : availableCredits) {
+                BigDecimal reduction = credit.getAmount().min(excessCredit);
+                if (reduction.compareTo(BigDecimal.ZERO) > 0) {
+                    credit.setAmount(credit.getAmount().subtract(reduction));
+                    creditBalanceRepository.save(credit);
+                    excessCredit = excessCredit.subtract(reduction);
+                }
+                if (excessCredit.compareTo(BigDecimal.ZERO) == 0) {
+                    break;
+                }
+            }
+        }
+
+        return creditDifference.max(BigDecimal.ZERO);
     }
 
 

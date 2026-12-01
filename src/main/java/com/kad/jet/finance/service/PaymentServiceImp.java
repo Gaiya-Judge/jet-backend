@@ -8,7 +8,6 @@ import com.kad.jet.finance.mapper.PaymentMapper;
 import com.kad.jet.finance.model.*;
 import com.kad.jet.finance.repository.PaymentRepository;
 import com.kad.jet.finance.repository.TuitionAccountRepository;
-import com.kad.jet.finance.repository.WebhookEventRepository;
 import com.kad.jet.notification.event.PaymentFailedEvent;
 import com.kad.jet.notification.event.PaymentVerifiedEvent;
 import com.kad.jet.registration.model.Registration;
@@ -25,6 +24,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -48,7 +48,8 @@ public class PaymentServiceImp implements PaymentService {
     private final TuitionAccountRepository tuitionAccountRepository;
     private final RegistrationRepository registrationRepository;
     private final StudentProfileRepository studentProfileRepository;
-    private final WebhookEventRepository webhookEventRepository;
+    private final WebhookEventPersistenceService webhookEventPersistenceService;
+    private final WebhookEventProcessingService webhookEventProcessingService;
     private final SystemConfigService systemConfigService;
     private final PaystackClient paystackClient;
     private final PaystackConfig paystackConfig;
@@ -62,16 +63,8 @@ public class PaymentServiceImp implements PaymentService {
 
         if (!RoleChecker.is_student(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
-
-        // Read tuition account — no transaction needed for reads
-        TuitionAccount tuitionAccount = findTuitionAccount(
-                request.getTuitionAccountId());
-
-        // Validate all business rules before calling Paystack
-        validatePaymentRequest(currentUser,
-                tuitionAccount, request.getAmount());
 
         // Generate reference before calling Paystack
         // We need it for both the Paystack call and our DB record
@@ -83,10 +76,10 @@ public class PaymentServiceImp implements PaymentService {
                 request.getAmount(),
                 reference);
 
-        // SHORT transaction — just save the payment record FIRST
-        // This ensures we have a record even if Paystack call fails
-        Payment initiatedPayment = internalPaymentHelperService.saveInitiatedPayment(
-                tuitionAccount,
+        // Reserve the amount in a short transaction before contacting Paystack.
+        tuitionAccountDomainService.reservePaystackPayment(
+                currentUser,
+                request.getTuitionAccountId(),
                 request.getAmount(),
                 reference);
 
@@ -110,102 +103,89 @@ public class PaymentServiceImp implements PaymentService {
                     .build();
 
         } catch (Exception e) {
-            log.error("Failed to initialize transaction with Paystack for reference {}: {}", reference, e.getMessage());
-            // Mark the payment as failed if Paystack call fails
-            initiatedPayment.setStatus(PaymentStatus.FAILED);
-            paymentRepository.save(initiatedPayment);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Failed to initialize payment with Paystack.");
+            log.error(
+                    "Could not confirm Paystack initialization for reference {}. " +
+                            "Keeping the reservation pending for reconciliation: {}",
+                    reference,
+                    e.getMessage());
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Could not confirm payment initialization with Paystack. " +
+                            "The payment status will be checked later.",
+                    e);
         }
     }
 
     @Override
-    @Transactional
     public void handleWebhook(String paystackSignature, String rawPayload) {
 
-        // Step 1 — verify signature FIRST
-        // If this fails we reject immediately and save nothing
         verifyWebhookSignature(paystackSignature, rawPayload);
 
-        // Step 2 — parse the payload
         Map<String, Object> payload;
         try {
             payload = objectMapper.readValue(rawPayload, Map.class);
-        } catch (Exception e) {
-            log.error("Failed to parse webhook payload: {}",
-                    e.getMessage());
+        } catch (Exception exception) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
-                    "invalid webhook payload format");
+                    "invalid webhook payload format",
+                    exception);
         }
 
-        String event = (String) payload.get("event");
-        Map<String, Object> data =
-                (Map<String, Object>) payload.get("data");
-        String reference = data != null
-                ? (String) data.get("reference") : "UNKNOWN";
-
-        log.info("Webhook received. Event: {} Reference: {}",
-                event, reference);
-
-        Payment payment = paymentRepository
-                .findByIdempotencyKey(reference)
-                .orElse(null);
-
-        if (payment != null
-                && payment.getStatus() == PaymentStatus.VERIFIED
-                && Boolean.TRUE.equals(payment.getAppliedToAccount())) {
-            log.info("Duplicate already-applied webhook for reference: {}. Skipping.", reference);
-            return;
+        Object eventValue = payload.get("event");
+        if (!(eventValue instanceof String eventType)
+                || eventType.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "webhook event type is required");
         }
 
-        // Step 3 — persist raw event BEFORE processing
+        Object dataValue = payload.get("data");
+        if (dataValue != null && !(dataValue instanceof Map<?, ?>)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "webhook data must be an object");
+        }
+        Map<String, Object> data = dataValue instanceof Map<?, ?>
+                ? (Map<String, Object>) dataValue : null;
+        Object referenceValue = data == null ? null : data.get("reference");
+        String reference = referenceValue instanceof String value
+                && !value.isBlank() ? value : "UNKNOWN";
+        if ("charge.success".equals(eventType)
+                && "UNKNOWN".equals(reference)) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "charge.success webhook reference is required");
+        }
+
+        String eventIdentity = WebhookEventIdentity.create(
+                "PAYSTACK", eventType, reference, data, rawPayload);
         WebhookEvent webhookEvent = WebhookEvent.builder()
                 .provider("PAYSTACK")
-                .eventType(event != null ? event : "UNKNOWN")
+                .eventType(eventType)
                 .reference(reference)
+                .eventIdentity(eventIdentity)
                 .rawPayload(rawPayload)
                 .signature(paystackSignature)
                 .processed(false)
                 .build();
 
-        webhookEventRepository.save(webhookEvent);
-
-        // Step 4 — ignore non-charge events
-        // Paystack sends many event types — we only care about
-        // successful charges
-        if (!"charge.success".equals(event)) {
-            log.info("Ignoring webhook event type: {}", event);
-            markWebhookProcessed(webhookEvent, null);
-            return;
+        UUID eventId;
+        try {
+            eventId = webhookEventPersistenceService.persist(webhookEvent);
+        } catch (DataIntegrityViolationException duplicateIdentity) {
+            eventId = webhookEventPersistenceService
+                    .findIdByEventIdentity(eventIdentity)
+                    .orElseThrow(() -> duplicateIdentity);
         }
 
-        // Step 5 — process the charge
         try {
-            Payment verifiedPayment = processChargeSuccess(data, reference);
-            markWebhookProcessed(webhookEvent, null);
-
-            if (verifiedPayment != null){
-                eventPublisher.publishEvent(
-                        new PaymentVerifiedEvent(
-                                verifiedPayment.getId(),
-                                verifiedPayment.getTuitionAccount().getId(),
-                                verifiedPayment.getTuitionAccount().getStudent().getId(),
-                                verifiedPayment.getAmount()
-                        )
-                );
-            }
-        } catch (Exception e) {
-            // Mark as failed but do not re-throw
-            // We already returned 200 to Paystack
-            // Re-throwing would cause Paystack to retry
-            // which could cause duplicate processing
-            markWebhookFailed(webhookEvent, e.getMessage());
-            log.error("Webhook processing failed for reference " +
-                    "{}: {}", reference, e.getMessage());
-            // IMPORTANT: For production, ensure robust monitoring and alerting for WebhookEvent
-            // records where 'processed' is false and 'processingError' is populated.
-            // These indicate failed processing that requires manual investigation and potential reprocessing.
-        };
+            webhookEventProcessingService.processIncomingEvent(eventId);
+        } catch (Exception processingException) {
+            webhookEventPersistenceService.recordProcessingFailure(
+                    eventId, processingException.getMessage());
+            log.error("Webhook processing failed for reference {}: {}",
+                    reference, processingException.getMessage());
+        }
     }
 
     @Override
@@ -213,7 +193,7 @@ public class PaymentServiceImp implements PaymentService {
     public PaymentResponse submitBankTransfer(_User currentUser, BankTransferRequest request) {
         if (!RoleChecker.is_student(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         TuitionAccount tuitionAccount = findTuitionAccount(
@@ -274,7 +254,7 @@ public class PaymentServiceImp implements PaymentService {
     public PaymentResponse verifyBankTransfer(_User currentUser, UUID paymentId, VerifyPaymentRequest request) {
         if (!RoleChecker.is_bursary(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Payment payment = findPaymentById(paymentId);
@@ -317,7 +297,8 @@ public class PaymentServiceImp implements PaymentService {
                         payment.getId(),
                         payment.getTuitionAccount().getId(),
                         payment.getTuitionAccount().getStudent().getId(),
-                        payment.getAmount()
+                        payment.getAmount(),
+                        Boolean.TRUE.equals(payment.getAppliedToAccount())
                 )
         );
 
@@ -329,7 +310,7 @@ public class PaymentServiceImp implements PaymentService {
     public PaymentResponse rejectBankTransfer(_User currentUser, UUID paymentId, RejectPaymentRequest request) {
         if (!RoleChecker.is_bursary(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         Payment payment = findPaymentById(paymentId);
@@ -377,7 +358,7 @@ public class PaymentServiceImp implements PaymentService {
                 UserRole.STUDENT, UserRole.BURSAR,
                 UserRole.ACCOUNTANT, UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         TuitionAccount account = findTuitionAccount(tuitionAccountId);
@@ -410,7 +391,7 @@ public class PaymentServiceImp implements PaymentService {
     public Page<PaymentResponse> getPendingBankTransfers(_User currentUser, Pageable pageable) {
         if (!RoleChecker.is_bursary(currentUser)) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED, "unauthorized request");
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
         return paymentRepository
@@ -427,7 +408,7 @@ public class PaymentServiceImp implements PaymentService {
        //check authorization
         if (!RoleChecker.is_student(currentUser)){
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
                     "unauthorized request");
         }
 
@@ -477,10 +458,8 @@ public class PaymentServiceImp implements PaymentService {
 
                 //verify the amount matches
                 Object amountObj = paystackData.get("amount");
-                BigDecimal paidAmountNaira = BigDecimal
-                        .valueOf(((Number) amountObj).longValue())
-                        //converting the naira to kobo
-                        .divide(BigDecimal.valueOf(100));
+                BigDecimal paidAmountNaira =
+                        PaystackAmountConverter.toNaira(amountObj);
 
                 if (paidAmountNaira.compareTo(payment.getAmount()) != 0){
                     log.error("Amount mismatch on manual verify " +
@@ -506,7 +485,8 @@ public class PaymentServiceImp implements PaymentService {
                                 payment.getId(),
                                 payment.getTuitionAccount().getId(),
                                 payment.getTuitionAccount().getStudent().getId(),
-                                payment.getAmount()
+                                payment.getAmount(),
+                                Boolean.TRUE.equals(payment.getAppliedToAccount())
                         )
                 );
 
@@ -522,10 +502,11 @@ public class PaymentServiceImp implements PaymentService {
         } catch (Exception e) {
             log.error("Could not reach Paystack to verify " +
                     "reference {}: {}", reference, e.getMessage());
-            // Mark payment as FAILED if Paystack is unreachable
-            payment.setStatus(PaymentStatus.FAILED);
-            paymentRepository.save(payment);
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Could not reach payment gateway to verify payment. Please try again later.");
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Could not determine the payment status with Paystack. " +
+                            "Please try again later.",
+                    e);
         }
 
         return PaymentMapper.toDto(payment);
@@ -595,178 +576,6 @@ public class PaymentServiceImp implements PaymentService {
                 randomPart.substring(0, 12);
     }
 
-    private Payment processChargeSuccess(
-            Map<String, Object> data,
-            String reference) {
-
-        String status = (String) data.get("status");
-
-        // Find the matching payment by reference
-        Payment payment = paymentRepository
-                .findByIdempotencyKey(reference)
-                .orElse(null);
-
-        if (payment == null) {
-            log.warn("Webhook received for unknown reference: {}. " +
-                    "This could be a test event from Paystack " +
-                    "dashboard.", reference);
-            return null;
-        }
-
-        // IDEMPOTENCY CHECK — most important guard
-        // If Paystack fires the webhook twice (which it can),
-        // the second call finds this condition and exits cleanly.
-        // Balance is NOT updated twice. Registration is NOT
-        // completed twice. Data stays consistent.
-        if (payment.getStatus() == PaymentStatus.VERIFIED) {
-            if (!Boolean.TRUE.equals(payment.getAppliedToAccount())){
-                tuitionAccountDomainService
-                        .updateTuitionAccountAndProcessRegistration(payment.getId());
-            }
-            log.info("Payment {} already verified — " +
-                            "duplicate webhook ignored. " +
-                            "Idempotency working correctly.",
-                    reference);
-            return null;
-        }
-
-        // Paystack itself says the payment failed
-        if (!"success".equals(status)) {
-            payment.setStatus(PaymentStatus.FAILED);
-            paymentRepository.save(payment);
-            log.warn("Paystack reported payment failure " +
-                    "for reference: {}", reference);
-            return null;
-        }
-
-        // Verify the amount Paystack charged matches
-        // what we expected. Paystack returns amount in KOBO.
-        Object amountObj = data.get("amount");
-        BigDecimal paidAmountNaira = BigDecimal
-                .valueOf(((Number) amountObj).longValue())
-                .divide(BigDecimal.valueOf(100));
-
-        if (paidAmountNaira.compareTo(payment.getAmount()) != 0) {
-            log.error("AMOUNT MISMATCH for reference {}. " +
-                            "Expected: ₦{} Paystack reported: ₦{}. " +
-                            "Marking as FAILED for manual investigation.",
-                    reference,
-                    payment.getAmount(),
-                    paidAmountNaira);
-            payment.setStatus(PaymentStatus.FAILED);
-            paymentRepository.save(payment);
-            return null;
-        }
-
-        // All checks passed — mark the payment as verified
-        payment.setStatus(PaymentStatus.VERIFIED);
-        payment.setVerifiedAt(LocalDateTime.now());
-        paymentRepository.save(payment);
-
-        // Update tuition account and complete registration
-        tuitionAccountDomainService.updateTuitionAccountAndProcessRegistration(payment.getId());
-
-        log.info("Payment {} verified successfully. Amount: ₦{}",
-                reference, paidAmountNaira);
-
-        return payment;
-    }
-
-    private void validatePaymentRequest(
-            _User student,
-            TuitionAccount account,
-            BigDecimal amount) {
-
-        // Student can only pay their own account
-        if (!account.getStudent().getId()
-                .equals(student.getId())) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "this tuition account does not belong to you");
-        }
-
-        // Cannot pay a fully settled account
-        if (account.getTuitionAccountStatus() == TuitionAccountStatus.PAID) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "this tuition account is already fully paid");
-        }
-
-        BigDecimal pendingAmount = paymentRepository
-                .sumActivePendingAmounts(
-                        account.getId(),LocalDateTime.now());
-
-        // Available to pay = balance minus what is already
-        // in-flight as pending payments
-        BigDecimal availableBalance = account.getBalance()
-                .subtract(pendingAmount);
-
-        if (availableBalance.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "you have a payment currently being processed. " +
-                            "please wait for it to complete or try again " +
-                            "in 30 minutes if you did not complete the payment.");
-        }
-
-        // In validatePaymentRequest
-        // Check balance is actually greater than zero
-        if (account.getBalance().compareTo(BigDecimal.ZERO) <= 0) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "this tuition account has no outstanding balance. " +
-                            "current balance is ₦" + account.getBalance());
-        }
-
-        // Amount cannot exceed available balance
-        if (amount.compareTo(availableBalance) > 0) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "payment amount ₦" + amount +
-                            " exceeds available balance ₦" +
-                            availableBalance);
-        }
-
-        // First payment — must meet the 70% minimum
-        // First payment minimum check
-        if (account.getTotalPaid()
-                .compareTo(BigDecimal.ZERO) == 0
-                && pendingAmount.compareTo(BigDecimal.ZERO) == 0) {
-
-            // account.getMinimumPayment() already reflects
-            // any waiver the Bursar applied
-            // No need to recalculate from system config
-            if (amount.compareTo(
-                    account.getMinimumPayment()) < 0) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "minimum payment required is ₦" +
-                                account.getMinimumPayment() +
-                                ". you attempted to pay ₦" + amount +
-                                ". if you have a waiver it has been " +
-                                "applied to this amount already.");
-            }
-        }
-
-        // Subsequent payment — must pay exact remaining balance
-        // Business rule: remaining balance paid in full
-        // in one transaction
-        if (account.getTotalPaid()
-                .compareTo(BigDecimal.ZERO) > 0) {
-
-            if (amount.compareTo(account.getBalance()) != 0) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "remaining balance must be paid in full. " +
-                                "outstanding balance is ₦" +
-                                account.getBalance() +
-                                ". you attempted to pay ₦" + amount +
-                                ". contact the bursar if you need " +
-                                "special payment arrangements.");
-            }
-        }
-    }
-
     private TuitionAccount findTuitionAccount(UUID id) {
         return tuitionAccountRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -781,17 +590,4 @@ public class PaymentServiceImp implements PaymentService {
                         "payment not found"));
     }
 
-    private void markWebhookProcessed(
-            WebhookEvent event, String note) {
-        event.setProcessed(true);
-        event.setProcessedAt(LocalDateTime.now());
-        webhookEventRepository.save(event);
-    }
-
-    private void markWebhookFailed(
-            WebhookEvent event, String errorMessage) {
-        event.setProcessed(false);
-        event.setProcessingError(errorMessage);
-        webhookEventRepository.save(event);
-    }
 }

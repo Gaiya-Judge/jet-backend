@@ -1,12 +1,12 @@
 package com.kad.jet.finance.service;
 
 import com.kad.jet.finance.model.Payment;
-import com.kad.jet.finance.model.PaymentMethod;
 import com.kad.jet.finance.model.PaymentStatus;
-import com.kad.jet.finance.model.TuitionAccount;
 import com.kad.jet.finance.repository.PaymentRepository;
+import com.kad.jet.notification.event.ReconciliationJobPaymentVerifiedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,31 +19,9 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class InternalPaymentHelperService {
 
-    private final PaymentRepository paymentRepository;
-    private final TuitionAccountDomainService tuitionAccountDomainService;
-
-    @Transactional
-    public Payment saveInitiatedPayment(
-            TuitionAccount tuitionAccount,
-            BigDecimal amount,
-            String reference) {
-
-        Payment payment = Payment.builder()
-                .tuitionAccount(tuitionAccount)
-                .idempotencyKey(reference)
-                .amount(amount)
-                .paymentMethod(PaymentMethod.PAYSTACK)
-                .status(PaymentStatus.PENDING)
-                .paystackReference(reference)
-                .initiatedAt(LocalDateTime.now())
-                .expiresAt(LocalDateTime.now().plusMinutes(30))
-                .build();
-
-        paymentRepository.save(payment);
-
-        log.info("Payment record saved. Reference: {} Status: PENDING", reference);
-        return payment;
-    }
+        private final PaymentRepository paymentRepository;
+        private final TuitionAccountDomainService tuitionAccountDomainService;
+        private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
     public void markPaymentFailed(Payment payment){
@@ -55,22 +33,51 @@ public class InternalPaymentHelperService {
     }
 
     @Transactional
-    public void applyVerifiedPayment(Payment payment) {
-        tuitionAccountDomainService
+    public boolean applyVerifiedPayment(Payment payment) {
+        boolean appliedToAccount = tuitionAccountDomainService
                 .updateTuitionAccountAndProcessRegistration(payment.getId());
 
-        log.info("Verified payment {} applied to tuition account.",
-                payment.getPaystackReference());
+        if (appliedToAccount) {
+            log.info("Verified payment {} applied to tuition account.",
+                    payment.getPaystackReference());
+        } else {
+            log.warn("Verified payment {} was not applied because the tuition account is already PAID.",
+                    payment.getPaystackReference());
+        }
+        return appliedToAccount;
     }
 
     @Transactional
     public void processVerifiedPayment(Payment payment, Map<String, Object> paystackData){
+        VerifiedPaymentOutcome outcome =
+                verifyAmountAndApplyPayment(payment, paystackData);
+        if (!outcome.verified()) {
+            return;
+        }
 
+        eventPublisher.publishEvent(new ReconciliationJobPaymentVerifiedEvent(
+                payment.getId(),
+                payment.getTuitionAccount().getId(),
+                payment.getTuitionAccount().getStudent().getId(),
+                payment.getAmount(),
+                outcome.appliedToAccount()
+        ));
+    }
+
+    @Transactional
+    public VerifiedPaymentOutcome processWebhookPayment(
+            Payment payment,
+            Map<String, Object> paystackData) {
+        return verifyAmountAndApplyPayment(payment, paystackData);
+    }
+
+    private VerifiedPaymentOutcome verifyAmountAndApplyPayment(
+            Payment payment,
+            Map<String, Object> paystackData) {
         //get amount
         Object amountObj = paystackData.get("amount");
-        BigDecimal paidAmountNaira = BigDecimal
-                .valueOf(((Number) amountObj).longValue())
-                .divide(BigDecimal.valueOf(100));
+        BigDecimal paidAmountNaira =
+                PaystackAmountConverter.toNaira(amountObj);
 
         if (paidAmountNaira.compareTo(payment.getAmount()) != 0){
             log.error("Amount mismatch for reconciliation " +
@@ -79,19 +86,25 @@ public class InternalPaymentHelperService {
                     payment.getAmount(),
                     paidAmountNaira);
             markPaymentFailed(payment);
-            return;
+            return new VerifiedPaymentOutcome(false, false);
         }
 
         payment.setStatus(PaymentStatus.VERIFIED);
         payment.setVerifiedAt(LocalDateTime.now());
         paymentRepository.save(payment);
 
-        tuitionAccountDomainService.updateTuitionAccountAndProcessRegistration(payment.getId());
+        boolean appliedToAccount = tuitionAccountDomainService
+                .updateTuitionAccountAndProcessRegistration(payment.getId());
 
         log.info("Payment {} verified via reconciliation. " +
                         "Amount: ₦{}",
                 payment.getPaystackReference(),
                 paidAmountNaira);
+        return new VerifiedPaymentOutcome(true, appliedToAccount);
+    }
 
+    public record VerifiedPaymentOutcome(
+            boolean verified,
+            boolean appliedToAccount) {
     }
 }

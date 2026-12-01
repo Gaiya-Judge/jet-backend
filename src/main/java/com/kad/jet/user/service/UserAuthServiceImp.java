@@ -3,8 +3,11 @@ package com.kad.jet.user.service;
 import com.kad.jet.notification.event.AccountCreatedEvent;
 import com.kad.jet.notification.event.AdminUpdateUserPasswordEvent;
 import com.kad.jet.notification.event.PasswordChangedEvent;
+import com.kad.jet.security.model.AuthSession;
 import com.kad.jet.security.model.RefreshToken;
 import com.kad.jet.security.repository.RefreshTokenRepository;
+import com.kad.jet.security.service.AccessTokenRevocationService;
+import com.kad.jet.security.service.AuthSessionService;
 import com.kad.jet.security.service.JwtUtil;
 import com.kad.jet.user.dto.*;
 import com.kad.jet.user.mapper.UserMapper;
@@ -15,7 +18,6 @@ import com.kad.jet.user.utility.RoleChecker;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -25,7 +27,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.Date;
 import java.util.UUID;
 
 @Slf4j
@@ -37,11 +41,10 @@ public class UserAuthServiceImp implements UserAuthService{
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final AccessTokenRevocationService accessTokenRevocationService;
+    private final AuthSessionService authSessionService;
     private final ApplicationEventPublisher eventPublisher;
-
-    @Value("${jwt.refresh-expiration-ms}")
-    private long jwtRefreshTokenExpiration;
-
+    private final AccountActivationService accountActivationService;
 
     @Transactional
     @Override
@@ -61,13 +64,18 @@ public class UserAuthServiceImp implements UserAuthService{
 
         _User user = (_User) authentication.getPrincipal();
 
-        String accessToken = JwtUtil.generateAccessToken(user);
-        String refreshToken = JwtUtil.generateRefreshToken(user);
+        UUID sessionId = UUID.randomUUID();
+        String accessToken = JwtUtil.generateAccessToken(user, sessionId);
+        String refreshToken = JwtUtil.generateRefreshToken(user, sessionId);
+        AuthSession session = authSessionService.create(
+                sessionId, user,
+                JwtUtil.extractExpiration(refreshToken).toInstant());
 
         RefreshToken refreshTokenEntity = RefreshToken
                 .builder()
                 .token(refreshToken)
                 .user(user)
+                .session(session)
                 .expiresAt(JwtUtil.extractExpiration(refreshToken))
                 .isRevoked(false)
                 .build();
@@ -87,48 +95,66 @@ public class UserAuthServiceImp implements UserAuthService{
     @Transactional
     @Override
     public AuthResponse refreshToken(RefreshTokenRequest refreshTokenRequest) {
-        String refreshToken = refreshTokenRequest.getRefreshToken();
-
-        String identifier;
-        try {
-            identifier = JwtUtil.extractEmail(refreshToken);
-
-            if (JwtUtil.isTokenExpired(refreshToken)) {
-                throw new ResponseStatusException(
-                        HttpStatus.UNAUTHORIZED,
-                        "Refresh token expired");
-            }
-        } catch (Exception e) {
+        if (refreshTokenRequest == null
+                || refreshTokenRequest.getRefreshToken() == null
+                || refreshTokenRequest.getRefreshToken().isBlank()) {
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
-                    "Invalid refresh token format");
+                    HttpStatus.UNAUTHORIZED, "Invalid refresh token");
         }
+        String refreshToken = refreshTokenRequest.getRefreshToken();
+        ValidatedToken claims = validateJwt(
+                refreshToken, JwtUtil.TokenType.REFRESH,
+                "Invalid refresh token");
 
-        RefreshToken tokenEntity = refreshTokenRepository.findByToken(refreshToken)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Token not found in database"));
+        AuthSession session = authSessionService
+                .findByIdForUpdate(claims.sessionId())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED, "Invalid refresh token"));
+        _User user = requireActiveSession(session, claims);
 
-        if (tokenEntity.getIsRevoked()) {
+        RefreshToken tokenEntity = refreshTokenRepository
+                .findByTokenForUpdate(refreshToken)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid refresh token"));
+
+        if (Boolean.TRUE.equals(tokenEntity.getIsRevoked())
+                || !user.getId().equals(tokenEntity.getUser().getId())
+                || tokenEntity.getSession() == null
+                || !session.getId().equals(tokenEntity.getSession().getId())
+                || !tokenEntity.getExpiresAt().toInstant().isAfter(Instant.now())) {
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED,
                     "Token has been revoked. Please log in again.");
         }
 
+        if (!user.isEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Account is inactive");
+        }
+
+        if (!user.isAccountNonLocked()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Account is banned");
+        }
+
         tokenEntity.setIsRevoked(true);
         refreshTokenRepository.save(tokenEntity);
 
-        _User user = tokenEntity.getUser();
-
-        String newAccessToken = JwtUtil.generateAccessToken(user);
-        String newRefreshToken = JwtUtil.generateRefreshToken(user);
+        String newAccessToken = JwtUtil.generateAccessToken(user, session.getId());
+        String newRefreshToken = JwtUtil.generateRefreshToken(user, session.getId());
+        Date newRefreshExpiration = JwtUtil.extractExpiration(newRefreshToken);
 
         RefreshToken newTokenEntity = RefreshToken.builder()
                 .user(user)
+                .session(session)
                 .token(newRefreshToken)
-                .expiresAt(JwtUtil.extractExpiration(newRefreshToken))
+                .expiresAt(newRefreshExpiration)
                 .isRevoked(false)
                 .build();
 
         refreshTokenRepository.save(newTokenEntity);
+        authSessionService.extend(session, newRefreshExpiration.toInstant());
 
         return new AuthResponse(
                 newAccessToken,
@@ -141,11 +167,148 @@ public class UserAuthServiceImp implements UserAuthService{
 
     @Transactional
     @Override
+    public void logout(
+            _User currentUser,
+            String authorizationHeader,
+            RefreshTokenRequest refreshTokenRequest) {
+        if (currentUser == null || currentUser.getId() == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid access token");
+        }
+
+        String accessToken = bearerToken(authorizationHeader);
+        ValidatedToken accessClaims = validateJwt(
+                accessToken, JwtUtil.TokenType.ACCESS, "Invalid access token");
+        requireTokenUser(accessClaims, currentUser, "Invalid access token");
+        if (accessTokenRevocationService.isRevoked(accessClaims.jti())) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid access token");
+        }
+
+        if (refreshTokenRequest == null
+                || refreshTokenRequest.getRefreshToken() == null
+                || refreshTokenRequest.getRefreshToken().isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid refresh token");
+        }
+
+        String refreshToken = refreshTokenRequest.getRefreshToken();
+        ValidatedToken refreshClaims = validateJwt(
+                refreshToken, JwtUtil.TokenType.REFRESH,
+                "Invalid refresh token");
+        requireTokenUser(refreshClaims, currentUser, "Invalid refresh token");
+        if (!accessClaims.sessionId().equals(refreshClaims.sessionId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid refresh token");
+        }
+
+        AuthSession session = authSessionService
+                .findByIdForUpdate(accessClaims.sessionId())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED, "Invalid access token"));
+        requireActiveSession(session, accessClaims);
+
+        RefreshToken tokenEntity = refreshTokenRepository
+                .findByTokenForUpdate(refreshToken)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED, "Invalid refresh token"));
+        if (!currentUser.getId().equals(tokenEntity.getUser().getId())
+                || tokenEntity.getSession() == null
+                || !session.getId().equals(tokenEntity.getSession().getId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid refresh token");
+        }
+
+        authSessionService.revoke(session);
+        refreshTokenRepository.revokeAllBySessionId(session.getId());
+        accessTokenRevocationService.revoke(
+                accessClaims.jti(), accessClaims.expiresAt());
+    }
+
+    private String bearerToken(String authorizationHeader) {
+        if (authorizationHeader == null
+                || !authorizationHeader.startsWith("Bearer ")
+                || authorizationHeader.length() <= "Bearer ".length()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid access token");
+        }
+        return authorizationHeader.substring("Bearer ".length());
+    }
+
+    private ValidatedToken validateJwt(
+            String token,
+            JwtUtil.TokenType expectedType,
+            String errorMessage) {
+        try {
+            if (!JwtUtil.isTokenType(token, expectedType)
+                    || JwtUtil.isTokenExpired(token)) {
+                throw new IllegalArgumentException("Invalid JWT");
+            }
+            return new ValidatedToken(
+                    JwtUtil.extractJti(token),
+                    JwtUtil.extractSessionId(token),
+                    JwtUtil.extractUserId(token),
+                    JwtUtil.extractEmail(token),
+                    JwtUtil.extractExpiration(token).toInstant());
+        } catch (RuntimeException exception) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, errorMessage);
+        }
+    }
+
+    private void requireTokenUser(
+            ValidatedToken claims,
+            _User user,
+            String errorMessage) {
+        if (!user.getId().equals(claims.userId())
+                || !user.getUsername().equals(claims.subject())) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, errorMessage);
+        }
+    }
+
+    private _User requireActiveSession(AuthSession session, ValidatedToken claims) {
+        _User user = session.getUser();
+        if (!session.getId().equals(claims.sessionId())
+                || !user.getId().equals(claims.userId())
+                || !user.getUsername().equals(claims.subject())
+                || session.getRevokedAt() != null
+                || !session.getExpiresAt().isAfter(Instant.now())) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED, "Invalid token session");
+        }
+        return user;
+    }
+
+    private record ValidatedToken(
+            UUID jti,
+            UUID sessionId,
+            UUID userId,
+            String subject,
+            Instant expiresAt) {
+    }
+
+    @Transactional
+    @Override
     public UserResponse userAccountCreation(_User currentUser, UsersAccountCreationRequest request) {
         //check if current user have permission
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "you are not allowed to perform this action");
+            throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "you are not allowed to perform this action");
         }
+
+        if (request.getUserRole() == UserRole.STUDENT) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "student accounts must be created through the student account workflow");
+        }
+
+        if (request.getUserRole() == UserRole.SUPER_ADMIN
+                && currentUser.getUserRole() != UserRole.SUPER_ADMIN) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "only SUPER_ADMIN can create a SUPER_ADMIN account");
+        }
+
         //check if account already exists
         boolean userExists = userRepository.existsByEmail(request.getEmail());
 
@@ -160,12 +323,13 @@ public class UserAuthServiceImp implements UserAuthService{
                 .fullName(request.getFullName())
                 .createdAt(LocalDateTime.now())
                 .createdBy(currentUser)
-                .isActive(true)
+                .password(accountActivationService.createPendingPasswordHash())
+                .isActive(false)
                 .isBanned(false)
-                .password(passwordEncoder.encode(request.getPassword()))
                 .build();
 
         _User saveNewUserAccount = userRepository.save(newUserAccount);
+        accountActivationService.issueInitialActivation(saveNewUserAccount);
 
         //event publisher
         eventPublisher.publishEvent
@@ -184,7 +348,7 @@ public class UserAuthServiceImp implements UserAuthService{
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
                     "unauthorized request"
             );
         }
@@ -219,7 +383,7 @@ public class UserAuthServiceImp implements UserAuthService{
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
                     "unauthorized request"
             );
         }
@@ -277,7 +441,7 @@ public class UserAuthServiceImp implements UserAuthService{
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.SUPER_ADMIN,
                 UserRole.IT_ADMIN)){
             throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED,
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
                     "unauthorized request"
             );
         }

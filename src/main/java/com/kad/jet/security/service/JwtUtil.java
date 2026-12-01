@@ -16,6 +16,11 @@ import java.util.function.Function;
 @Service
 public class JwtUtil {
 
+    public enum TokenType {
+        ACCESS,
+        REFRESH
+    }
+
     private static String jwtSecretKey;
     private static long jwtAccessKeyExpiration;
     private static long jwtRefreshTokenKeyExpiration;
@@ -63,16 +68,23 @@ public class JwtUtil {
     }
 
     //generate token
-    public static String jwtBuilder(_User user, long expiration){
+    public static String jwtBuilder(
+            _User user,
+            long expiration,
+            TokenType tokenType,
+            UUID sessionId) {
         Map<String, Object> claims = new HashMap<>();
 
         //insert claims
         claims.put("userId", user.getId().toString());
         claims.put("userAuthority", user.getAuthorities());
+        claims.put("tokenType", Objects.requireNonNull(tokenType).name());
+        claims.put("sessionId", Objects.requireNonNull(sessionId).toString());
 
         return Jwts
                 .builder()
                 .claims(claims)
+                .id(UUID.randomUUID().toString())
                 .subject(user.getUsername())
                 .issuedAt(new Date(System.currentTimeMillis()))
                 .expiration(new Date(System.currentTimeMillis() + expiration))
@@ -82,12 +94,17 @@ public class JwtUtil {
 
     //extract all claims from token
     public static Claims extractAllClaims(String token){
-        return Jwts
+        Claims claims = Jwts
                 .parser()
                 .verifyWith(getSigningKey(jwtSecretKey))
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+        if (claims.getExpiration() == null) {
+            throw new IllegalArgumentException(
+                    "JWT expiration claim is missing or malformed");
+        }
+        return claims;
     }
 
     //method to extract single claim
@@ -99,6 +116,67 @@ public class JwtUtil {
     //username extracted from token
     public static String extractEmail(String token){
         return extractClaim(token, Claims::getSubject);
+    }
+
+    public static TokenType extractTokenType(String token) {
+        Object tokenType = extractClaim(
+                token, claims -> claims.get("tokenType"));
+        if (!(tokenType instanceof String value)) {
+            throw new IllegalArgumentException(
+                    "JWT token type claim is missing or malformed");
+        }
+
+        try {
+            return TokenType.valueOf(value);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(
+                    "JWT token type claim is unsupported", exception);
+        }
+    }
+
+    public static boolean isTokenType(String token, TokenType expectedType) {
+        return extractTokenType(token) == Objects.requireNonNull(expectedType);
+    }
+
+    public static UUID extractJti(String token) {
+        Object jti = extractClaim(token, claims -> claims.get("jti"));
+        if (!(jti instanceof String value) || value.isBlank()) {
+            throw new IllegalArgumentException(
+                    "JWT jti claim is missing or malformed");
+        }
+
+        try {
+            UUID id = UUID.fromString(value);
+            if (!id.toString().equalsIgnoreCase(value)) {
+                throw new IllegalArgumentException(
+                        "JWT jti claim is not a canonical UUID");
+            }
+            return id;
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(
+                    "JWT jti claim must be a valid UUID", exception);
+        }
+    }
+
+    public static UUID extractSessionId(String token) {
+        Object sessionId = extractClaim(
+                token, claims -> claims.get("sessionId"));
+        if (!(sessionId instanceof String value) || value.isBlank()) {
+            throw new IllegalArgumentException(
+                    "JWT sessionId claim is missing or malformed");
+        }
+
+        try {
+            UUID id = UUID.fromString(value);
+            if (!id.toString().equalsIgnoreCase(value)) {
+                throw new IllegalArgumentException(
+                        "JWT sessionId claim is not a canonical UUID");
+            }
+            return id;
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(
+                    "JWT sessionId claim must be a valid UUID", exception);
+        }
     }
 
     //extracting token expiration
@@ -113,17 +191,21 @@ public class JwtUtil {
 
     //if method is valid
     public static boolean isTokenValid(String token, _User user){
+        extractJti(token);
+        extractSessionId(token);
         String email = extractEmail(token);
         return email.equals(user.getUsername()) && !isTokenExpired(token);
     }
 
     //generate accessToken
-    public static String generateAccessToken(_User user){
-        return jwtBuilder(user, jwtAccessKeyExpiration);
+    public static String generateAccessToken(_User user, UUID sessionId){
+        return jwtBuilder(
+                user, jwtAccessKeyExpiration, TokenType.ACCESS, sessionId);
     }
 
-    public static String generateRefreshToken(_User user){
-        return jwtBuilder(user, jwtRefreshTokenKeyExpiration);
+    public static String generateRefreshToken(_User user, UUID sessionId){
+        return jwtBuilder(
+                user, jwtRefreshTokenKeyExpiration, TokenType.REFRESH, sessionId);
     }
 
 

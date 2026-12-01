@@ -25,8 +25,6 @@ import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-import javax.naming.AuthenticationException;
-import java.nio.file.AccessDeniedException;
 import java.util.stream.Collectors;
 
 @ControllerAdvice
@@ -34,6 +32,21 @@ public class GlobalExceptionHandler {
 
     private static final Logger logger = LoggerFactory
             .getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(CarryoverCreditLimitException.class)
+    public ResponseEntity<ErrorResponse> carryoverCreditLimitHandler(
+            CarryoverCreditLimitException ex, HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ErrorResponse(
+                        HttpStatus.CONFLICT.value(),
+                        request.getRequestURI(),
+                        ex.getMessage(),
+                        "compulsory carryover credit limit conflict",
+                        java.util.Map.of(
+                                "maximumCreditUnits", ex.getMaximumCreditUnits(),
+                                "totalCarryoverCreditUnits", ex.getTotalCarryoverCreditUnits(),
+                                "courses", ex.getCourses())));
+    }
 
     @org.springframework.web.bind.annotation
             .ExceptionHandler(MethodArgumentNotValidException.class)
@@ -276,38 +289,6 @@ public class GlobalExceptionHandler {
                 ));
     }
 
-
-    @ExceptionHandler(AuthenticationException.class)
-    public ResponseEntity<ErrorResponse> authenticationExceptionHandler(
-            AuthenticationException ex,
-            HttpServletRequest request) {
-
-        logger.warn("authentication error: {}", ex.getMessage());
-
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                .body(new ErrorResponse(
-                        HttpStatus.UNAUTHORIZED.value(),
-                        request.getRequestURI(),
-                        "authentication failed",
-                        "unauthorized"
-                ));
-    }
-
-    @ExceptionHandler(AccessDeniedException.class)
-    public ResponseEntity<ErrorResponse> accessDeniedHandler(
-            AccessDeniedException ex,
-            HttpServletRequest request) {
-
-        logger.warn("access denied: {}", ex.getMessage());
-
-        return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                .body(new ErrorResponse(
-                        HttpStatus.FORBIDDEN.value(),
-                        request.getRequestURI(),
-                        "you do not have permission to perform this action",
-                        "access denied"
-                ));
-    }
 
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ErrorResponse> constraintViolationHandler(

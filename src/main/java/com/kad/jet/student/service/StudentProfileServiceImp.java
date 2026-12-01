@@ -13,36 +13,38 @@ import com.kad.jet.student.repository.StudentProfileRepository;
 import com.kad.jet.user.model.UserRole;
 import com.kad.jet.user.model._User;
 import com.kad.jet.user.repository.UserRepository;
+import com.kad.jet.user.service.AccountActivationService;
 import com.kad.jet.user.utility.RoleChecker;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 @Service
 @RequiredArgsConstructor
 public class StudentProfileServiceImp implements StudentProfileService {
 
     private final StudentProfileRepository studentProfileRepository;
-    private final PasswordEncoder passwordEncoder;
     private final UserRepository userRepository;
     private final ProgramRepository programRepository;
     private final DepartmentRepository departmentRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final AccountActivationService accountActivationService;
 
     @Transactional
     @Override
     public StudentProfileResponse createStudentAccount(_User currentUser, StudentAccountCreationRequest request) {
         //check role
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "you are not allowed to perform this action");
+            throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "you are not allowed to perform this action");
         }
         //check if student already exits
         Optional<StudentProfile> studentProfile = studentProfileRepository.findByMatricNumber(request.getMatricNumber());
@@ -73,14 +75,15 @@ public class StudentProfileServiceImp implements StudentProfileService {
                 .userRole(UserRole.STUDENT)
                 .email(request.getEmail())
                 .createdBy(currentUser)
-                .password(passwordEncoder.encode(request.getPassword()))
+                .password(accountActivationService.createPendingPasswordHash())
                 .fullName(request.getFullName())
-                .isActive(true)
+                .isActive(false)
                 .isBanned(false)
                 .createdAt(LocalDateTime.now())
                 .build();
 
         _User savedNewUser = userRepository.save(newUser);
+        accountActivationService.issueInitialActivation(savedNewUser);
 
         StudentProfile newStudentProfile = StudentProfile
                 .builder()
@@ -118,5 +121,16 @@ public class StudentProfileServiceImp implements StudentProfileService {
                         "student profile not found"));
 
         return StudentProfileMapper.toDto(studentProfile);
+    }
+
+    @Override
+    public Page<StudentProfileResponse> searchStudents(String search, Pageable pageable, _User currentUser) {
+        if (!RoleChecker.hasAnyRole(currentUser, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
+            throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
+                    "you are not allowed to perform this action");
+        }
+        String normalizedSearch = search == null || search.isBlank() ? null : search.trim();
+        return studentProfileRepository.searchDirectory(normalizedSearch, pageable)
+                .map(StudentProfileMapper::toDto);
     }
 }

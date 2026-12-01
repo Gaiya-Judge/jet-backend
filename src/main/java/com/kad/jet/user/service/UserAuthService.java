@@ -11,6 +11,11 @@ public interface UserAuthService {
 
     AuthResponse refreshToken(RefreshTokenRequest refreshTokenRequest);
 
+    void logout(
+            _User currentUser,
+            String authorizationHeader,
+            RefreshTokenRequest refreshTokenRequest);
+
     UserResponse userAccountCreation(_User currentUser, UsersAccountCreationRequest request);
 
     void banUser(_User currentUser, UUID userId);
