@@ -69,6 +69,8 @@ public class ReportServiceImp implements ReportService {
                     .fullyPaidCount(0)
                     .partiallyPaidCount(0)
                     .unpaidCount(0)
+                    .adjustedCount(0)
+                    .completedCount(0)
                     .studentBreakdown(List.of())
                     .build();
         }
@@ -82,8 +84,9 @@ public class ReportServiceImp implements ReportService {
                 .map(TuitionAccount::getTotalPaid)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        BigDecimal totalOutstanding = totalExpected
-                .subtract(totalCollected);
+        BigDecimal totalOutstanding = accounts.stream()
+                .map(TuitionAccount::getBalance)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
 
         BigDecimal totalWaivers = accounts.stream()
                 .map(TuitionAccount::getWaiverAmount)
@@ -97,14 +100,22 @@ public class ReportServiceImp implements ReportService {
 
         long partiallyPaid = accounts.stream()
                 .filter(a -> a.getTuitionAccountStatus() ==
-                        TuitionAccountStatus.PARTIAL ||
-                        a.getTuitionAccountStatus() ==
-                                TuitionAccountStatus.ADJUSTED)
+                        TuitionAccountStatus.PARTIAL)
                 .count();
 
         long unpaid = accounts.stream()
                 .filter(a -> a.getTuitionAccountStatus() ==
                         TuitionAccountStatus.PENDING)
+                .count();
+
+        long adjusted = accounts.stream()
+                .filter(a -> a.getTuitionAccountStatus() ==
+                        TuitionAccountStatus.ADJUSTED)
+                .count();
+
+        long completed = accounts.stream()
+                .filter(a -> a.getTuitionAccountStatus() ==
+                        TuitionAccountStatus.COMPLETED)
                 .count();
 
         // Build per student breakdown
@@ -123,6 +134,8 @@ public class ReportServiceImp implements ReportService {
                 .fullyPaidCount((int) fullyPaid)
                 .partiallyPaidCount((int) partiallyPaid)
                 .unpaidCount((int) unpaid)
+                .adjustedCount((int) adjusted)
+                .completedCount((int) completed)
                 .studentBreakdown(breakdown)
                 .build();
 
