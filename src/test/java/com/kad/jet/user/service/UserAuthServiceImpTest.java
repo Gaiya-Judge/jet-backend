@@ -112,19 +112,33 @@ class UserAuthServiceImpTest {
         when(accountActivationService.createPendingPasswordHash()).thenReturn("unusable-hash");
         for (UserRole role : new UserRole[]{
                 UserRole.IT_ADMIN, UserRole.REGISTRAR, UserRole.DEAN,
-                UserRole.HOD, UserRole.BURSAR, UserRole.ACCOUNTANT}) {
+                UserRole.BURSAR, UserRole.ACCOUNTANT}) {
             service.userAccountCreation(actor, request(role));
         }
 
         ArgumentCaptor<_User> users = ArgumentCaptor.forClass(_User.class);
-        verify(userRepository, times(6)).save(users.capture());
+        verify(userRepository, times(5)).save(users.capture());
         assertEquals(
                 java.util.List.of(UserRole.IT_ADMIN, UserRole.REGISTRAR, UserRole.DEAN,
-                        UserRole.HOD, UserRole.BURSAR, UserRole.ACCOUNTANT),
+                        UserRole.BURSAR, UserRole.ACCOUNTANT),
                 users.getAllValues().stream().map(_User::getUserRole).toList());
         assertTrue(users.getAllValues().stream().allMatch(user -> Boolean.FALSE.equals(user.getIsActive())));
         assertTrue(users.getAllValues().stream().allMatch(user -> "unusable-hash".equals(user.getPassword())));
-        verify(accountActivationService, times(6)).issueInitialActivation(any(_User.class));
+        verify(accountActivationService, times(5)).issueInitialActivation(any(_User.class));
+    }
+
+    @Test
+    void hodAccountCreationIsRejectedBeforePersistence() {
+        for (UserRole actorRole : new UserRole[]{UserRole.IT_ADMIN, UserRole.SUPER_ADMIN}) {
+            ResponseStatusException exception = assertThrows(
+                    ResponseStatusException.class,
+                    () -> service.userAccountCreation(
+                            actor(actorRole), request(UserRole.HOD)));
+            assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        }
+
+        verifyNoInteractions(
+                userRepository, passwordEncoder, eventPublisher, accountActivationService);
     }
 
     @Test

@@ -4,7 +4,6 @@ import com.kad.jet.department.dto.*;
 import com.kad.jet.department.mapper.DepartmentMapper;
 import com.kad.jet.department.model.Department;
 import com.kad.jet.department.repository.DepartmentRepository;
-import com.kad.jet.notification.event.AssignHODToDepartmentEvent;
 import com.kad.jet.notification.event.DepartmentCreatedEvent;
 import com.kad.jet.notification.event.DepartmentDeletedEvent;
 import com.kad.jet.notification.event.DepartmentUpdatedEvent;
@@ -12,7 +11,6 @@ import com.kad.jet.program.model.Program;
 import com.kad.jet.program.repository.ProgramRepository;
 import com.kad.jet.user.model.UserRole;
 import com.kad.jet.user.model._User;
-import com.kad.jet.user.repository.UserRepository;
 import com.kad.jet.user.utility.RoleChecker;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
@@ -35,7 +33,6 @@ public class DepartmentServiceImp implements DepartmentService {
 
     private final DepartmentRepository departmentRepository;
     private final ProgramRepository programRepository;
-    private final UserRepository userRepository;
     private final ApplicationEventPublisher eventPublisher;
 
     @Transactional
@@ -240,39 +237,6 @@ public class DepartmentServiceImp implements DepartmentService {
         return findAllByProgram.stream()
                 .map(DepartmentMapper::toDto)
                 .toList();
-    }
-
-    @Transactional
-    @Override
-    public DepartmentResponse assignHod(_User currentUser, UUID departmentId, AssignHodToDepartment assignHodToDepartment) {
-
-        if (!RoleChecker.hasAnyRole(currentUser, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
-            throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
-        }
-
-        Department department = findById(departmentId);
-
-        _User hod = userRepository.findById(assignHodToDepartment.getUserId())
-                        .orElseThrow(()-> new ResponseStatusException(HttpStatus.NOT_FOUND, "user not found"));
-
-        if (hod.getUserRole() != UserRole.HOD){
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "user must be an hod to manage department");
-        }
-
-        department.setHod(hod);
-        department.setIsActive(true);
-
-        Department updateDepartment = departmentRepository.save(department);
-
-        eventPublisher.publishEvent(
-                new AssignHODToDepartmentEvent(
-                        updateDepartment.getId(),
-                        updateDepartment.getHod().getId(),
-                        currentUser.getId()
-                )
-        );
-
-        return DepartmentMapper.toDto(updateDepartment);
     }
 
     @Transactional

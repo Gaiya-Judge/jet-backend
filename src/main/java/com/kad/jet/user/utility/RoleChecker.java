@@ -22,10 +22,6 @@ public class RoleChecker {
         return user != null && user.getUserRole() == UserRole.DEAN;
     }
 
-    public static boolean is_hod(_User user){
-        return user != null && user.getUserRole() == UserRole.HOD;
-    }
-
     public static boolean is_bursary(_User user){
         return user != null && user.getUserRole() == UserRole.BURSAR;
     }

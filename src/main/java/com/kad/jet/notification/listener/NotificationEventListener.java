@@ -7,6 +7,8 @@ import com.kad.jet.notification.model.NotificationType;
 import com.kad.jet.notification.service.NotificationService;
 import com.kad.jet.registration.model.Registration;
 import com.kad.jet.registration.repository.RegistrationRepository;
+import com.kad.jet.student.model.StudentProfile;
+import com.kad.jet.student.repository.StudentProfileRepository;
 import com.kad.jet.user.model.UserRole;
 import com.kad.jet.user.model._User;
 import com.kad.jet.user.repository.UserRepository;
@@ -18,7 +20,9 @@ import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -30,6 +34,7 @@ public class NotificationEventListener {
     private final UserRepository userRepository;
     private final RegistrationRepository registrationRepository;
     private final CourseRepository courseRepository;
+    private final StudentProfileRepository studentProfileRepository;
 
 
     private static final List<UserRole> PROGRAM_STAFF_ROLES =
@@ -41,8 +46,8 @@ public class NotificationEventListener {
     private static final List<UserRole> DEPARTMENT_STAFF_ROLES =
             List.of(UserRole.DEAN, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
-    private static final List<UserRole> COURSE_ROLES =
-            List.of(UserRole.STUDENT, UserRole.SUPER_ADMIN, UserRole.IT_ADMIN, UserRole.HOD);
+    private static final List<UserRole> COURSE_ADMIN_ROLES =
+            List.of(UserRole.DEAN, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onRegistrationApproved(RegistrationApprovedEvent approvedEvent){
@@ -407,8 +412,8 @@ public class NotificationEventListener {
             }
 
             for (_User user : users) {
-
-                if (user.getId().equals(actor.getId())) {
+                if (user.getId().equals(actor.getId())
+                        || user.getUserRole() == UserRole.HOD) {
                     continue;
                 }
 
@@ -618,7 +623,8 @@ public class NotificationEventListener {
             List<_User> users = userRepository.findByIsActiveTrue();
 
             for (_User user : users){
-                if (user.getId().equals(bursarActorUser.getId())){
+                if (user.getId().equals(bursarActorUser.getId())
+                        || user.getUserRole() == UserRole.HOD){
                     continue;
                 }
 
@@ -660,7 +666,8 @@ public class NotificationEventListener {
             List<_User> users = userRepository.findByIsActiveTrue();
 
             for (_User user : users){
-                if (user.getId().equals(bursarActor.getId())){
+                if (user.getId().equals(bursarActor.getId())
+                        || user.getUserRole() == UserRole.HOD){
                     continue;
                 }
 
@@ -819,55 +826,27 @@ public class NotificationEventListener {
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    public void onAssignHodToDepartmentEventListener(AssignHODToDepartmentEvent event){
-        try {
-            _User actor = findUser(event.actorId());
-
-            List<_User> departmentStaffs = userRepository.findByUserRoleInAndIsActiveTrue(DEPARTMENT_STAFF_ROLES);
-
-            for (_User departmentStaff : departmentStaffs){
-                if (departmentStaff.getId().equals(actor.getId())){
-                    continue;
-                }
-
-                notificationService.create(
-                        departmentStaff,
-                        actor,
-                        NotificationType.HOD_ASSIGNED_TO_DEPARTMENT,
-                        "Hod assign to department",
-                        "A department has being assigned a HOd",
-                        "DEPARTMENT",
-                        event.actorId()
-                );
-            }
-        } catch (Exception e) {
-            log.error("Failed to send notification for " +
-                            "assignedHodToDepartment. hodId : {} departmentId : {} error : {}",
-                    event.assignHodId(), event.departmentId(), e.getMessage());
-        }
-    }
-
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onCourseCreatedEventListener(CourseCreatedEvent event){
         try {
             _User actor = findUser(event.actorId());
             Course course = findCourse(event.courseId());
+            Map<UUID, _User> recipients = new LinkedHashMap<>();
+            boolean restricted = Boolean.TRUE.equals(course.getIsDepartmentRestricted());
+            UUID departmentId = restricted ? course.getDepartment().getId() : null;
+            List<StudentProfile> studentProfiles = restricted
+                    ? studentProfileRepository.findActiveStudentProfilesByDepartmentId(departmentId)
+                    : studentProfileRepository.findAllActiveStudentProfiles();
+            for (StudentProfile profile : studentProfiles) {
+                _User student = profile.getUser();
+                recipients.putIfAbsent(student.getId(), student);
+            }
+            for (_User staff : userRepository.findByUserRoleInAndIsActiveTrue(COURSE_ADMIN_ROLES)) {
+                recipients.putIfAbsent(staff.getId(), staff);
+            }
 
-            List<_User> studentAndStaffs = userRepository.findByUserRoleInAndIsActiveTrue(COURSE_ROLES);
-
-            for (_User studentAndStaff : studentAndStaffs){
-                if (studentAndStaff.getId().equals(actor.getId())){
-                    continue;
-                }
-
-                if (Boolean.TRUE.equals(course.getIsDepartmentRestricted()) &&
-                        (course.getDepartment().getHod() == null ||
-                                !studentAndStaff.getId().equals(course.getDepartment().getHod().getId()))) {
-                    continue;
-                }
-
+            for (_User recipient : recipients.values()) {
                 notificationService.create(
-                        studentAndStaff,
+                        recipient,
                         actor,
                         NotificationType.COURSE_CREATED,
                         "New course created",

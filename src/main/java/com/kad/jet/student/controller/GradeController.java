@@ -27,7 +27,7 @@ public class GradeController {
     private final GradeService gradeService;
 
     /**
-     * IT_ADMIN or HOD uploads a CSV file containing grades.
+     * Authorized academic and administrative staff upload a CSV file containing grades.
      * Uses multipart/form-data — not JSON.
      * Frontend must send the file as a form field named "file".
      */
