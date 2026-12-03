@@ -19,7 +19,13 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.security.test.context.support.WithMockUser;
 
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -78,5 +84,26 @@ class RegistrationBulkRequestValidationTest {
                 .andExpect(status().isBadRequest());
 
         verifyNoInteractions(registrationService);
+    }
+
+    @Test
+    @WithMockUser
+    void removeCourseAcceptsOptionalAssistReason() throws Exception {
+        UUID registrationId = UUID.randomUUID();
+        UUID courseId = UUID.randomUUID();
+
+        mockMvc.perform(delete("/api/registration/{id}/courses/{courseId}",
+                        registrationId, courseId))
+                .andExpect(status().isOk());
+        verify(registrationService).removeCourse(
+                isNull(), eq(registrationId), eq(courseId), isNull());
+
+        UUID assistedRegistrationId = UUID.randomUUID();
+        mockMvc.perform(delete("/api/registration/{id}/courses/{courseId}",
+                        assistedRegistrationId, courseId)
+                        .param("assistReason", "Requested by student"))
+                .andExpect(status().isOk());
+        verify(registrationService).removeCourse(
+                isNull(), eq(assistedRegistrationId), eq(courseId), eq("Requested by student"));
     }
 }

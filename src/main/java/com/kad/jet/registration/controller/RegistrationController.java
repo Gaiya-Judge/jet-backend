@@ -117,11 +117,12 @@ public class RegistrationController {
     public ResponseEntity<?> removeCourse(
             @AuthenticationPrincipal _User currentUser,
             @PathVariable UUID id,
-            @PathVariable UUID courseId) {
+            @PathVariable UUID courseId,
+            @RequestParam(required = false) String assistReason) {
 
         RegistrationResponse response =
                 registrationService
-                        .removeCourse(currentUser, id, courseId);
+                        .removeCourse(currentUser, id, courseId, assistReason);
 
         return ResponseEntity.ok(response);
     }

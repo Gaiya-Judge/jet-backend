@@ -22,7 +22,8 @@ public interface RegistrationService {
 
     RegistrationResponse addCourse(_User currentUser, UUID registrationId, AddCourseRequest request);
 
-    RegistrationResponse removeCourse(_User currentUser, UUID registrationId, UUID courseId);
+    RegistrationResponse removeCourse(
+            _User currentUser, UUID registrationId, UUID courseId, String assistReason);
 
     List<RegistrationItemResponse> getRegistrationCourses(_User currentUser, UUID registrationId);
 

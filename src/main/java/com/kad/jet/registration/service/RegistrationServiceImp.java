@@ -1,5 +1,6 @@
 package com.kad.jet.registration.service;
 
+import com.kad.jet.audit.service.RegistrationAssistanceAuditService;
 import com.kad.jet.config.SystemConfigKeys;
 import com.kad.jet.config.service.SystemConfigService;
 import com.kad.jet.exception.CarryoverCreditLimitException;
@@ -72,6 +73,7 @@ public class RegistrationServiceImp implements RegistrationService{
     private final UserRepository userRepository;
     private final SystemConfigService systemConfigService;
     private final ApplicationEventPublisher eventPublisher;
+    private final RegistrationAssistanceAuditService registrationAssistanceAuditService;
 
     @Override
     @Transactional
@@ -90,15 +92,9 @@ public class RegistrationServiceImp implements RegistrationService{
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
-        _User student = resolveStudent(request, currentUser, isAdmin);
+        requireAssistReasonIfAdmin(isAdmin, request.getAssistReason());
 
-        if (isAdmin && (request.getAssistReason() == null
-                || request.getAssistReason().isBlank())) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "assist reason is required when registering " +
-                            "on behalf of a student");
-        }
+        _User student = resolveStudent(request, currentUser, isAdmin);
 
         Semester activeSemester = semesterRepository
                 .findByStatus(SemesterStatus.ACTIVE)
@@ -130,6 +126,12 @@ public class RegistrationServiceImp implements RegistrationService{
         autoAddCarryoverCourses(registration, student);
 
         registration = findById(registration.getId());
+
+        if (isAdmin) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, registration, "REGISTRATION_DRAFT_CREATED",
+                    request.getAssistReason(), List.of());
+        }
 
         return buildResponse(registration);
     }
@@ -210,11 +212,7 @@ public class RegistrationServiceImp implements RegistrationService{
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
-        if (isAdmin && (request.getAssistReason() == null || request.getAssistReason().isBlank())) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "assist reason is required");
-        }
+        requireAssistReasonIfAdmin(isAdmin, request.getAssistReason());
 
         Registration registration = findById(registrationId);
 
@@ -265,13 +263,20 @@ public class RegistrationServiceImp implements RegistrationService{
                 registration.getTotalCreditUnits()
                         + course.getCreditUnits());
 
-        return buildResponse(registrationRepository.save(registration));
+        Registration savedRegistration = registrationRepository.save(registration);
+        if (isAdmin) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, savedRegistration, "REGISTRATION_COURSE_ADDED",
+                    request.getAssistReason(), List.of(course.getId()));
+        }
+        return buildResponse(savedRegistration);
     }
 
 
     @Override
     @Transactional
-    public RegistrationResponse removeCourse(_User currentUser, UUID registrationId, UUID courseId) {
+    public RegistrationResponse removeCourse(
+            _User currentUser, UUID registrationId, UUID courseId, String assistReason) {
 
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.STUDENT, UserRole.IT_ADMIN,
@@ -279,6 +284,10 @@ public class RegistrationServiceImp implements RegistrationService{
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
+
+        boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
+                UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
+        requireAssistReasonIfAdmin(isAdmin, assistReason);
 
         Registration registration = findById(registrationId);
 
@@ -312,7 +321,13 @@ public class RegistrationServiceImp implements RegistrationService{
 
         registrationItemRepository.delete(item);
 
-        return buildResponse(registrationRepository.save(registration));
+        Registration savedRegistration = registrationRepository.save(registration);
+        if (isAdmin) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, savedRegistration, "REGISTRATION_COURSE_REMOVED",
+                    assistReason, List.of(courseId));
+        }
+        return buildResponse(savedRegistration);
     }
 
     // ... existing code ...
@@ -355,6 +370,8 @@ public class RegistrationServiceImp implements RegistrationService{
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
+        requireAssistReasonIfAdmin(isAdmin, request.getAssistReason());
+
         Registration registration = findById(registrationId);
 
         ensureStudentOwnsRegistration(currentUser, registration);
@@ -369,12 +386,6 @@ public class RegistrationServiceImp implements RegistrationService{
         validateCreditUnitLimits(registration.getTotalCreditUnits());
 
         if (isAdmin) {
-            if (request.getAssistReason() == null
-                    || request.getAssistReason().isBlank()) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "assist reason is required");
-            }
             registration.setAssistedBy(currentUser);
             registration.setAssistReason(request.getAssistReason());
         }
@@ -390,6 +401,12 @@ public class RegistrationServiceImp implements RegistrationService{
                         savedRegistration.getStudent().getId()
                 )
         );
+
+        if (isAdmin) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, savedRegistration, "REGISTRATION_SUBMITTED",
+                    request.getAssistReason(), List.of());
+        }
 
         return buildResponse(savedRegistration);
     }
@@ -590,12 +607,7 @@ public class RegistrationServiceImp implements RegistrationService{
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
-        if (isAdmin && (request.getAssistReason() == null
-                || request.getAssistReason().isBlank())) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "assist reason is required");
-        }
+        requireAssistReasonIfAdmin(isAdmin, request.getAssistReason());
 
         Registration registration = findById(registrationId);
 
@@ -751,6 +763,12 @@ public class RegistrationServiceImp implements RegistrationService{
             registrationRepository.save(registration);
         }
 
+        if (isAdmin && !added.isEmpty()) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, registration, "REGISTRATION_COURSES_BULK_ADDED",
+                    request.getAssistReason(), added);
+        }
+
         return BulkAddCourseResponse.builder()
                 .added(added)
                 .failed(failed)
@@ -776,12 +794,7 @@ public class RegistrationServiceImp implements RegistrationService{
         boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
-        if (isAdmin && (request.getAssistReason() == null
-                || request.getAssistReason().isBlank())) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "assist reason is required");
-        }
+        requireAssistReasonIfAdmin(isAdmin, request.getAssistReason());
 
         TuitionAccount account = tuitionRepository
                 .findByRegistrationIdWithLock(registrationId)
@@ -860,6 +873,12 @@ public class RegistrationServiceImp implements RegistrationService{
         BigDecimal newTotalDue = account.getTotalDue();
         BigDecimal difference = newTotalDue.subtract(previousTotalDue);
 
+        if (isAdmin) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, registration, "REGISTRATION_COURSE_ADDED_DURING_ADD_DROP",
+                    request.getAssistReason(), List.of(course.getId()));
+        }
+
         log.info("Course {} added during add/drop for " +
                         "registration {}. Additional charge: ₦{}",
                 course.getCourseCode(),
@@ -882,10 +901,6 @@ public class RegistrationServiceImp implements RegistrationService{
     @Transactional
     public AddDropResponse dropCourseDuringAddDrop(_User currentUser, UUID registrationId, UUID courseId, String assistReason) {
 
-        if (assistReason == null){
-            assistReason = new String();
-        }
-
             if (!RoleChecker.hasAnyRole(currentUser,
                     UserRole.STUDENT, UserRole.IT_ADMIN,
                     UserRole.SUPER_ADMIN)) {
@@ -896,12 +911,7 @@ public class RegistrationServiceImp implements RegistrationService{
             boolean isAdmin = RoleChecker.hasAnyRole(currentUser,
                     UserRole.IT_ADMIN, UserRole.SUPER_ADMIN);
 
-            if (isAdmin && (assistReason == null
-                    || assistReason.isBlank())) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "assist reason is required");
-            }
+            requireAssistReasonIfAdmin(isAdmin, assistReason);
 
             TuitionAccount account = tuitionRepository
                     .findByRegistrationIdWithLock(registrationId)
@@ -1023,6 +1033,12 @@ public class RegistrationServiceImp implements RegistrationService{
                 ? "Course dropped successfully. ₦" + creditToGenerate + " has been added as a credit balance for next semester."
                 : "Course dropped successfully. Your outstanding balance has been reduced by ₦" + refundAmount + ".";
 
+        if (isAdmin) {
+            registrationAssistanceAuditService.recordAssistedAction(
+                    currentUser, registration, "REGISTRATION_COURSE_DROPPED_DURING_ADD_DROP",
+                    assistReason, List.of(courseId));
+        }
+
         log.info("Course {} dropped during add/drop for " +
                         "registration {}. Credit generated: ₦{}",
                 courseCode, registrationId, creditToGenerate);
@@ -1068,6 +1084,14 @@ public class RegistrationServiceImp implements RegistrationService{
     private boolean isItAdmin(_User user) {
         return user.getUserRole() == UserRole.IT_ADMIN ||
                 user.getUserRole() == UserRole.SUPER_ADMIN;
+    }
+
+    private void requireAssistReasonIfAdmin(boolean isAdmin, String assistReason) {
+        if (isAdmin && (assistReason == null || assistReason.isBlank())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "assist reason is required for assisted registration operations");
+        }
     }
 
     private Registration findById(UUID id) {

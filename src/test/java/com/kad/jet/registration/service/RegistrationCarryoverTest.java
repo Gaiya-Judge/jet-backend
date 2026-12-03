@@ -293,7 +293,7 @@ class RegistrationCarryoverTest {
                 .thenReturn(Optional.of(mandatory));
 
         assertThrows(ResponseStatusException.class, () -> service.removeCourse(
-                student, registration.getId(), firstSemesterCourse.getId()));
+                student, registration.getId(), firstSemesterCourse.getId(), null));
         verify(registrationItemRepository, never()).delete(any());
     }
 

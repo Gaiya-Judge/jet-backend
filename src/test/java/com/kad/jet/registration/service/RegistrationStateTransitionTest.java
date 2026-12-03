@@ -2,6 +2,7 @@ package com.kad.jet.registration.service;
 
 import com.kad.jet.config.SystemConfigKeys;
 import com.kad.jet.config.service.SystemConfigService;
+import com.kad.jet.audit.service.RegistrationAssistanceAuditService;
 import com.kad.jet.course.repository.CourseRepository;
 import com.kad.jet.finance.model.FeeStructure;
 import com.kad.jet.finance.model.TuitionAccount;
@@ -65,6 +66,7 @@ class RegistrationStateTransitionTest {
     @Mock UserRepository userRepository;
     @Mock SystemConfigService systemConfigService;
     @Mock ApplicationEventPublisher eventPublisher;
+    @Mock RegistrationAssistanceAuditService registrationAssistanceAuditService;
 
     @InjectMocks RegistrationServiceImp service;
 
@@ -147,6 +149,7 @@ class RegistrationStateTransitionTest {
         assertEquals(RegistrationStatus.PENDING_DEAN, result.getStatus());
         assertNotNull(registration.getSubmittedAt());
         verify(eventPublisher).publishEvent(any(RegistrationSubmittedEvent.class));
+        verifyNoInteractions(registrationAssistanceAuditService);
     }
 
     @Test

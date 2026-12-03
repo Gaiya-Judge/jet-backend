@@ -504,6 +504,116 @@ class RegistrationAddDropCarryoverTest {
     }
 
     @Test
+    void droppingMultipleCoursesConsolidatesCumulativeOverpaymentIntoAvailableCredit() {
+        Registration registration = registration(SemesterType.FIRST, 9);
+        List<RegistrationItem> items = List.of(
+                droppableItem(registration, "JET101"),
+                droppableItem(registration, "JET202"),
+                droppableItem(registration, "JET303"));
+        List<CreditBalance> credits = new java.util.ArrayList<>();
+        TuitionAccount account = prepareMultiDropFinancialFlow(registration, items, credits,
+                new BigDecimal("90000"));
+
+        service.dropCourseDuringAddDrop(student, registration.getId(),
+                items.get(0).getCourse().getId(), null);
+        assertEquals(new BigDecimal("60000"), account.getTotalDue());
+        assertEquals(new BigDecimal("90000"), account.getTotalPaid());
+        assertEquals(BigDecimal.ZERO, account.getBalance());
+        assertEquals(new BigDecimal("30000"), availableCredit(credits));
+
+        service.dropCourseDuringAddDrop(student, registration.getId(),
+                items.get(1).getCourse().getId(), null);
+
+        assertEquals(new BigDecimal("30000"), account.getTotalDue());
+        assertEquals(new BigDecimal("90000"), account.getTotalPaid());
+        assertEquals(BigDecimal.ZERO, account.getBalance());
+        assertEquals(new BigDecimal("60000"), availableCredit(credits));
+        assertEquals(1, credits.size());
+        assertEquals(new BigDecimal("60000"), credits.get(0).getAmount());
+        assertFalse(credits.get(0).getIsApplied());
+        assertSame(registration.getSemester(), credits.get(0).getSourceSemester());
+        assertEquals(0, credits.stream()
+                .filter(credit -> Boolean.TRUE.equals(credit.getIsApplied())).count());
+    }
+
+    @Test
+    void multipleDropsCreateCreditOnlyAfterTheOutstandingBalanceIsCleared() {
+        Registration registration = registration(SemesterType.FIRST, 9);
+        List<RegistrationItem> items = List.of(
+                droppableItem(registration, "JET111"),
+                droppableItem(registration, "JET222"),
+                droppableItem(registration, "JET333"));
+        CreditBalance appliedCredit = credit(registration.getSemester(),
+                new BigDecimal("5000"), true);
+        List<CreditBalance> credits = new java.util.ArrayList<>(List.of(appliedCredit));
+        TuitionAccount account = prepareMultiDropFinancialFlow(registration, items, credits,
+                new BigDecimal("55000"));
+
+        service.dropCourseDuringAddDrop(student, registration.getId(),
+                items.get(0).getCourse().getId(), null);
+
+        assertEquals(new BigDecimal("60000"), account.getTotalDue());
+        assertEquals(new BigDecimal("55000"), account.getTotalPaid());
+        assertEquals(new BigDecimal("5000"), account.getBalance());
+        assertEquals(BigDecimal.ZERO, availableCredit(credits));
+        assertEquals(1, credits.size());
+
+        service.dropCourseDuringAddDrop(student, registration.getId(),
+                items.get(1).getCourse().getId(), null);
+
+        assertEquals(new BigDecimal("30000"), account.getTotalDue());
+        assertEquals(new BigDecimal("55000"), account.getTotalPaid());
+        assertEquals(BigDecimal.ZERO, account.getBalance());
+        assertEquals(new BigDecimal("20000"), availableCredit(credits));
+        assertEquals(2, credits.size());
+        assertEquals(new BigDecimal("5000"), appliedCredit.getAmount());
+        assertTrue(appliedCredit.getIsApplied());
+        assertEquals(new BigDecimal("20000"), credits.stream()
+                .filter(credit -> !Boolean.TRUE.equals(credit.getIsApplied()))
+                .findFirst().orElseThrow().getAmount());
+        assertSame(registration.getSemester(), appliedCredit.getSourceSemester());
+    }
+
+    @Test
+    void repeatedDistinctCourseDropsDoNotDuplicateOrInflateCreditRecords() {
+        Registration registration = registration(SemesterType.FIRST, 12);
+        List<RegistrationItem> items = List.of(
+                droppableItem(registration, "JET401"),
+                droppableItem(registration, "JET402"),
+                droppableItem(registration, "JET403"),
+                droppableItem(registration, "JET404"));
+        CreditBalance appliedCredit = credit(registration.getSemester(),
+                new BigDecimal("10000"), true);
+        List<CreditBalance> credits = new java.util.ArrayList<>(List.of(appliedCredit));
+        TuitionAccount account = prepareMultiDropFinancialFlow(registration, items, credits,
+                new BigDecimal("110000"));
+        List<BigDecimal> expectedAvailableAmounts = List.of(
+                new BigDecimal("10000"), new BigDecimal("40000"),
+                new BigDecimal("70000"), new BigDecimal("100000"));
+
+        for (int index = 0; index < items.size(); index++) {
+            service.dropCourseDuringAddDrop(student, registration.getId(),
+                    items.get(index).getCourse().getId(), null);
+
+            assertEquals(expectedAvailableAmounts.get(index), availableCredit(credits));
+            assertEquals(2, credits.size());
+            assertEquals(1, credits.stream()
+                    .filter(credit -> !Boolean.TRUE.equals(credit.getIsApplied())).count());
+            assertEquals(new BigDecimal("10000"), appliedCredit.getAmount());
+            assertTrue(appliedCredit.getIsApplied());
+        }
+
+        assertEquals(BigDecimal.ZERO, account.getTotalDue());
+        assertEquals(new BigDecimal("110000"), account.getTotalPaid());
+        assertEquals(BigDecimal.ZERO, account.getBalance());
+        assertEquals(new BigDecimal("100000"), availableCredit(credits));
+        assertEquals(new BigDecimal("100000"), credits.stream()
+                .filter(credit -> !Boolean.TRUE.equals(credit.getIsApplied()))
+                .findFirst().orElseThrow().getAmount());
+        assertEquals(new BigDecimal("10000"), appliedCredit.getAmount());
+    }
+
+    @Test
     void creditReconciliationLeavesActualPaymentTotalUnchanged() {
         RegistrationItem item = item(false, true);
         List<CreditBalance> credits = new java.util.ArrayList<>();
@@ -609,6 +719,55 @@ class RegistrationAddDropCarryoverTest {
         return tuitionAccount;
     }
 
+    private TuitionAccount prepareMultiDropFinancialFlow(Registration registration,
+                                                         List<RegistrationItem> items,
+                                                         List<CreditBalance> semesterCredits,
+                                                         BigDecimal totalPaid) {
+        BigDecimal initialTotalDue = new BigDecimal("10000")
+                .multiply(BigDecimal.valueOf(registration.getTotalCreditUnits()));
+        TuitionAccount tuitionAccount = account(registration);
+        tuitionAccount.setTotalDue(initialTotalDue);
+        tuitionAccount.setTuitionAmount(initialTotalDue);
+        tuitionAccount.setTotalPaid(totalPaid);
+        tuitionAccount.setBalance(initialTotalDue.subtract(totalPaid).max(BigDecimal.ZERO));
+
+        lenient().when(registrationRepository.findById(registration.getId()))
+                .thenReturn(Optional.of(registration));
+        for (RegistrationItem item : items) {
+            lenient().when(registrationItemRepository.findByRegistrationIdAndCourseId(
+                            registration.getId(), item.getCourse().getId()))
+                    .thenReturn(Optional.of(item));
+        }
+        lenient().when(tuitionRepository.findByRegistrationId(registration.getId()))
+                .thenReturn(Optional.of(tuitionAccount));
+        lenient().when(tuitionRepository.findByRegistrationIdWithLock(registration.getId()))
+                .thenReturn(Optional.of(tuitionAccount));
+        lenient().when(tuitionRepository.findByRegistrationIdIn(any()))
+                .thenReturn(List.of(tuitionAccount));
+        lenient().when(feeStructureRepository.findBySemesterIdAndProgramId(
+                        registration.getSemester().getId(), profile.getProgram().getId()))
+                .thenReturn(Optional.of(FeeStructure.builder()
+                        .costPerCreditUnit(new BigDecimal("10000")).build()));
+        lenient().when(creditBalanceRepository.findByStudentIdAndSourceSemesterId(
+                        student.getId(), registration.getSemester().getId()))
+                .thenReturn(semesterCredits);
+        lenient().when(creditBalanceRepository.save(any(CreditBalance.class)))
+                .thenAnswer(invocation -> {
+                    CreditBalance savedCredit = invocation.getArgument(0);
+                    if (!semesterCredits.contains(savedCredit)) {
+                        semesterCredits.add(savedCredit);
+                    }
+                    return savedCredit;
+                });
+        lenient().when(systemConfigService.getIntValue(SystemConfigKeys.MIN_CREDIT_UNITS))
+                .thenReturn(0);
+        lenient().when(systemConfigService.getIntValue(SystemConfigKeys.MAX_CREDIT_UNITS))
+                .thenReturn(30);
+        lenient().when(systemConfigService.getIntValue(SystemConfigKeys.MIN_PAYMENT_PERCENTAGE))
+                .thenReturn(0);
+        return tuitionAccount;
+    }
+
     private void useRealisticFee(RegistrationItem item) {
         when(feeStructureRepository.findBySemesterIdAndProgramId(
                 item.getRegistration().getSemester().getId(), profile.getProgram().getId()))
@@ -652,6 +811,13 @@ class RegistrationAddDropCarryoverTest {
         return RegistrationItem.builder().registration(registration)
                 .course(course(SemesterType.FIRST)).isCarryOver(carryover).isDroppable(droppable).build();
     }
+
+        private RegistrationItem droppableItem(Registration registration, String courseCode) {
+                Course course = course(SemesterType.FIRST);
+                course.setCourseCode(courseCode);
+                return RegistrationItem.builder().registration(registration).course(course)
+                                .isCarryOver(false).isDroppable(true).build();
+        }
 
     private Registration registration(SemesterType type, int units) {
         return Registration.builder().id(UUID.randomUUID()).student(student)
