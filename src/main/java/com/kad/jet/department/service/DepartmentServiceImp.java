@@ -57,7 +57,7 @@ public class DepartmentServiceImp implements DepartmentService {
                 .builder()
                 .createdAt(LocalDateTime.now())
                 .name(departmentRequest.getName())
-                .isActive(false)
+                .isActive(true)
                 .program(program)
                 .build();
 
