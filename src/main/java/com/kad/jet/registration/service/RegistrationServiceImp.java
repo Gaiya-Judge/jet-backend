@@ -24,6 +24,7 @@ import com.kad.jet.registration.model.RegistrationStatus;
 import com.kad.jet.finance.repository.CreditBalanceRepository;
 import com.kad.jet.registration.repository.RegistrationItemRepository;
 import com.kad.jet.registration.repository.RegistrationRepository;
+import com.kad.jet.finance.service.TuitionAccountDomainService;
 import com.kad.jet.semester.model.Semester;
 import com.kad.jet.semester.model.SemesterStatus;
 import com.kad.jet.semester.model.SemesterType;
@@ -70,6 +71,7 @@ public class RegistrationServiceImp implements RegistrationService{
     private final AdminChargeRepository adminChargeRepository;
     private final WaiverRepository waiverRepository;
     private final CreditBalanceRepository creditBalanceRepository;
+    private final TuitionAccountDomainService tuitionAccountDomainService;
     private final UserRepository userRepository;
     private final SystemConfigService systemConfigService;
     private final ApplicationEventPublisher eventPublisher;
@@ -429,6 +431,10 @@ public class RegistrationServiceImp implements RegistrationService{
                     "only PENDING_DEAN registrations can be approved");
         }
 
+        userRepository.findByIdForUpdate(registration.getStudent().getId())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "student not found"));
+
         StudentProfile studentProfile = getStudentProfile(
                 registration.getStudent().getId());
 
@@ -514,6 +520,45 @@ public class RegistrationServiceImp implements RegistrationService{
     }
 
     @Override
+    @Transactional
+    public RegistrationResponse clearRegistration(_User currentUser, UUID registrationId) {
+        if (!RoleChecker.hasAnyRole(currentUser,
+                UserRole.REGISTRAR, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
+            throw new ResponseStatusException(
+                    currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
+                    "unauthorized request");
+        }
+
+        TuitionAccount account = tuitionRepository
+                .findByRegistrationIdWithLock(registrationId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "tuition account not found for this registration"));
+
+        Registration registration = registrationRepository
+                .findByIdWithLock(registrationId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "registration not found"));
+
+        if (registration.getStatus() != RegistrationStatus.PENDING_REGISTRAR) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "only PENDING_REGISTRAR registrations can be cleared");
+        }
+
+        if ((account.getTuitionAccountStatus() != TuitionAccountStatus.PARTIAL
+                && account.getTuitionAccountStatus() != TuitionAccountStatus.PAID)
+                || account.getTotalPaid().compareTo(account.getMinimumPayment()) < 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "the tuition account minimum payment threshold has not been met");
+        }
+
+        registration.setStatus(RegistrationStatus.COMPLETED);
+        return buildResponse(registrationRepository.save(registration));
+    }
+
+    @Override
     public TuitionEstimateResponse getTuitionEstimate(_User currentUser, UUID registrationId) {
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.STUDENT, UserRole.IT_ADMIN,
@@ -555,20 +600,14 @@ public class RegistrationServiceImp implements RegistrationService{
                         AdminCharge::getName,
                         AdminCharge::getAmount));
 
-        BigDecimal creditCarriedForward = creditBalanceRepository
-                .findByStudentIdAndIsAppliedFalse(
-                        registration.getStudent().getId())
-                .stream()
-                .map(CreditBalance::getAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        BigDecimal estimatedTotal = tuitionAmount
-                .add(adminChargesTotal)
-                .subtract(creditCarriedForward);
-
-        if (estimatedTotal.compareTo(BigDecimal.ZERO) < 0) {
-            estimatedTotal = BigDecimal.ZERO;
-        }
+        BigDecimal grossCharges = tuitionAmount.add(adminChargesTotal);
+        CreditAllocation creditAllocation = allocateCredits(
+                creditBalanceRepository
+                        .findByStudentIdAndIsAppliedFalseOrderByCreatedAtAscIdAsc(
+                                registration.getStudent().getId()),
+                grossCharges);
+        BigDecimal creditCarriedForward = creditAllocation.appliedAmount();
+        BigDecimal estimatedTotal = grossCharges.subtract(creditCarriedForward);
 
         int minPaymentPercentage = systemConfigService.getIntValue(
                 SystemConfigKeys.MIN_PAYMENT_PERCENTAGE);
@@ -585,6 +624,7 @@ public class RegistrationServiceImp implements RegistrationService{
                 .adminChargesTotal(adminChargesTotal)
                 .adminChargesBreakdown(breakdown)
                 .creditCarriedForward(creditCarriedForward)
+                .remainingCredit(creditAllocation.remainingAmount())
                 .estimatedTotal(estimatedTotal)
                 .minimumPayment(minimumPayment)
                 .build();
@@ -807,15 +847,15 @@ public class RegistrationServiceImp implements RegistrationService{
 
         ensureStudentOwnsRegistration(currentUser, registration);
 
-        // Registration must be APPROVED or COMPLETED
-        // Cannot add/drop on DRAFT or PENDING_DEAN
+        // Add/drop remains available while approved or awaiting clearance.
         if (registration.getStatus() != RegistrationStatus.APPROVED &&
+                registration.getStatus() != RegistrationStatus.PENDING_REGISTRAR &&
                 registration.getStatus() !=
                         RegistrationStatus.COMPLETED) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
-                    "add/drop is only allowed on APPROVED or " +
-                            "COMPLETED registrations. current status: " +
+                    "add/drop is only allowed on APPROVED, " +
+                            "PENDING_REGISTRAR, or COMPLETED registrations. current status: " +
                             registration.getStatus());
         }
 
@@ -924,14 +964,15 @@ public class RegistrationServiceImp implements RegistrationService{
 
             ensureStudentOwnsRegistration(currentUser, registration);
 
-            // Must be APPROVED or COMPLETED
+            // Add/drop remains available while approved or awaiting clearance.
             if (registration.getStatus() != RegistrationStatus.APPROVED &&
+                    registration.getStatus() != RegistrationStatus.PENDING_REGISTRAR &&
                     registration.getStatus() !=
                             RegistrationStatus.COMPLETED) {
                 throw new ResponseStatusException(
                         HttpStatus.BAD_REQUEST,
-                        "add/drop is only allowed on APPROVED or " +
-                                "COMPLETED registrations. current status: " +
+                        "add/drop is only allowed on APPROVED, " +
+                                "PENDING_REGISTRAR, or COMPLETED registrations. current status: " +
                                 registration.getStatus());
             }
 
@@ -1439,23 +1480,13 @@ public class RegistrationServiceImp implements RegistrationService{
 
         // Find unapplied credit balances from prior semesters
         List<CreditBalance> unappliedCredits =
-                creditBalanceRepository
-                        .findByStudentIdAndIsAppliedFalse(
-                                registration.getStudent().getId());
-
-        BigDecimal creditCarriedForward = unappliedCredits.stream()
-                .map(CreditBalance::getAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        // Calculate total due
-        BigDecimal totalDue = tuitionAmount
-                .add(adminChargesTotal)
-                .subtract(creditCarriedForward);
-
-        // Total due cannot go below zero
-        if (totalDue.compareTo(BigDecimal.ZERO) < 0) {
-            totalDue = BigDecimal.ZERO;
-        }
+                creditBalanceRepository.findUnappliedByStudentIdForUpdate(
+                        registration.getStudent().getId());
+        BigDecimal grossCharges = tuitionAmount.add(adminChargesTotal);
+        CreditAllocation creditAllocation = allocateCredits(
+                unappliedCredits, grossCharges);
+        BigDecimal creditCarriedForward = creditAllocation.appliedAmount();
+        BigDecimal totalDue = grossCharges.subtract(creditCarriedForward);
 
         int minPaymentPercentage = systemConfigService.getIntValue(
                 SystemConfigKeys.MIN_PAYMENT_PERCENTAGE);
@@ -1477,17 +1508,21 @@ public class RegistrationServiceImp implements RegistrationService{
                 .totalPaid(BigDecimal.ZERO)
                 .minimumPayment(minimumPayment)
                 .balance(totalDue)
-                .tuitionAccountStatus(TuitionAccountStatus.PENDING)
+                .tuitionAccountStatus(
+                        creditCarriedForward.signum() > 0
+                                && totalDue.compareTo(BigDecimal.ZERO) == 0
+                                ? TuitionAccountStatus.PAID
+                                : TuitionAccountStatus.PENDING)
                 .build();
 
         tuitionRepository.save(tuitionAccount);
 
-        // Mark credit balances as applied
-        unappliedCredits.forEach(credit -> {
-            credit.setIsApplied(true);
-            credit.setAppliedAt(LocalDateTime.now());
-            creditBalanceRepository.save(credit);
-        });
+        applyCreditAllocation(creditAllocation);
+
+        if (tuitionAccount.getTuitionAccountStatus() == TuitionAccountStatus.PAID) {
+            tuitionAccountDomainService
+                    .queueRegistrationForRegistrarIfEligible(tuitionAccount);
+        }
     }
 
     private StudentProfile getStudentProfile(UUID studentId) {
@@ -1698,11 +1733,22 @@ public class RegistrationServiceImp implements RegistrationService{
             Semester sourceSemester,
             BigDecimal amount) {
 
+        createCreditBalance(student, sourceSemester, null, amount);
+    }
+
+    private void createCreditBalance(
+            _User student,
+            Semester sourceSemester,
+            Semester targetSemester,
+            BigDecimal amount) {
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+
         CreditBalance creditBalance = CreditBalance.builder()
                 .student(student)
                 .sourceSemester(sourceSemester)
-                // targetSemester is null until next registration
-                // is created — applied automatically then
+                .targetSemester(targetSemester)
                 .amount(amount)
                 .isApplied(false)
                 .build();
@@ -1715,5 +1761,66 @@ public class RegistrationServiceImp implements RegistrationService{
                 student.getId(),
                 sourceSemester.getId());
 
+    }
+
+    private CreditAllocation allocateCredits(
+            List<CreditBalance> credits,
+            BigDecimal grossCharges) {
+        BigDecimal chargesRemaining = grossCharges;
+        BigDecimal totalAvailable = BigDecimal.ZERO;
+        List<CreditAllocationEntry> entries = new ArrayList<>();
+
+        for (CreditBalance credit : credits) {
+            BigDecimal amount = credit.getAmount();
+            totalAvailable = totalAvailable.add(amount);
+
+            if (chargesRemaining.compareTo(BigDecimal.ZERO) <= 0
+                    || amount.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+
+            BigDecimal appliedAmount = amount.min(chargesRemaining);
+            BigDecimal remainingAmount = amount.subtract(appliedAmount);
+            entries.add(new CreditAllocationEntry(
+                    credit, appliedAmount, remainingAmount));
+            chargesRemaining = chargesRemaining.subtract(appliedAmount);
+        }
+
+        return new CreditAllocation(
+                entries,
+                grossCharges.subtract(chargesRemaining),
+                totalAvailable.subtract(grossCharges.subtract(chargesRemaining)));
+    }
+
+    private void applyCreditAllocation(CreditAllocation allocation) {
+        LocalDateTime appliedAt = LocalDateTime.now();
+
+        for (CreditAllocationEntry entry : allocation.entries()) {
+            CreditBalance credit = entry.credit();
+            credit.setAmount(entry.appliedAmount());
+            credit.setIsApplied(true);
+            credit.setAppliedAt(appliedAt);
+            creditBalanceRepository.save(credit);
+
+            if (entry.remainingAmount().compareTo(BigDecimal.ZERO) > 0) {
+                createCreditBalance(
+                        credit.getStudent(),
+                        credit.getSourceSemester(),
+                        credit.getTargetSemester(),
+                        entry.remainingAmount());
+            }
+        }
+    }
+
+    private record CreditAllocation(
+            List<CreditAllocationEntry> entries,
+            BigDecimal appliedAmount,
+            BigDecimal remainingAmount) {
+    }
+
+    private record CreditAllocationEntry(
+            CreditBalance credit,
+            BigDecimal appliedAmount,
+            BigDecimal remainingAmount) {
     }
 }

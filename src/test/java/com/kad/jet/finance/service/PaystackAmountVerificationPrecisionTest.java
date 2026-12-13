@@ -11,7 +11,6 @@ import com.kad.jet.finance.repository.PaymentRepository;
 import com.kad.jet.finance.repository.TuitionAccountRepository;
 import com.kad.jet.notification.event.PaymentVerifiedEvent;
 import com.kad.jet.registration.model.Registration;
-import com.kad.jet.registration.repository.RegistrationRepository;
 import com.kad.jet.student.repository.StudentProfileRepository;
 import com.kad.jet.user.model.UserRole;
 import com.kad.jet.user.model._User;
@@ -49,7 +48,6 @@ class PaystackAmountVerificationPrecisionTest {
 
     @Mock private PaymentRepository paymentRepository;
     @Mock private TuitionAccountRepository tuitionAccountRepository;
-    @Mock private RegistrationRepository registrationRepository;
     @Mock private StudentProfileRepository studentProfileRepository;
     @Mock private WebhookEventPersistenceService webhookEventPersistenceService;
     @Mock private WebhookEventProcessingService webhookEventProcessingService;
@@ -71,7 +69,6 @@ class PaystackAmountVerificationPrecisionTest {
         paymentService = new PaymentServiceImp(
                 paymentRepository,
                 tuitionAccountRepository,
-                registrationRepository,
                 studentProfileRepository,
                 webhookEventPersistenceService,
                 webhookEventProcessingService,

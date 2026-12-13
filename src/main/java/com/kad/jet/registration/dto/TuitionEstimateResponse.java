@@ -17,6 +17,7 @@ public class TuitionEstimateResponse {
     private Map<String, BigDecimal> adminChargesBreakdown;
     // e.g. {"Library Fee": 5000, "ICT Fee": 3000}
     private BigDecimal creditCarriedForward;
+    private BigDecimal remainingCredit;
     private BigDecimal estimatedTotal;
     private BigDecimal minimumPayment;
     // 70% of estimatedTotal

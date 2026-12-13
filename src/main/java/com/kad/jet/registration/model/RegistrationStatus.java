@@ -4,5 +4,6 @@ public enum RegistrationStatus {
     DRAFT,
     PENDING_DEAN,
     APPROVED,
+    PENDING_REGISTRAR,
     COMPLETED
 }

@@ -189,6 +189,8 @@ public class ReportServiceImp implements ReportService {
                 RegistrationStatus.DRAFT);
         long pending = countByStatus(registrations,
                 RegistrationStatus.PENDING_DEAN);
+        long pendingRegistrar = countByStatus(registrations,
+                RegistrationStatus.PENDING_REGISTRAR);
         long approved = countByStatus(registrations,
                 RegistrationStatus.APPROVED);
         long completed = countByStatus(registrations,
@@ -205,6 +207,7 @@ public class ReportServiceImp implements ReportService {
                 .totalRegistrations(registrations.size())
                 .draftCount((int) draft)
                 .pendingDeanCount((int) pending)
+                .pendingRegistrarCount((int) pendingRegistrar)
                 .approvedCount((int) approved)
                 .completedCount((int) completed)
                 .entries(entries)

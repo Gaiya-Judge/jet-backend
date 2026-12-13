@@ -33,6 +33,8 @@ public interface RegistrationService {
 
     RegistrationResponse rejectRegistration(_User currentUser, UUID registrationId, DeanReviewRequest request);
 
+    RegistrationResponse clearRegistration(_User currentUser, UUID registrationId);
+
     TuitionEstimateResponse getTuitionEstimate(_User currentUser, UUID registrationId);
 
     BulkAddCourseResponse addCourses(_User currentUser, UUID registrationId, BulkAddCourseRequest request);

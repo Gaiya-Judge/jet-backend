@@ -6,10 +6,12 @@ import com.kad.jet.audit.service.RegistrationAssistanceAuditService;
 import com.kad.jet.course.repository.CourseRepository;
 import com.kad.jet.finance.model.FeeStructure;
 import com.kad.jet.finance.model.TuitionAccount;
+import com.kad.jet.finance.model.TuitionAccountStatus;
 import com.kad.jet.finance.repository.AdminChargeRepository;
 import com.kad.jet.finance.repository.CreditBalanceRepository;
 import com.kad.jet.finance.repository.FeeStructureRepository;
 import com.kad.jet.finance.repository.TuitionAccountRepository;
+import com.kad.jet.finance.service.TuitionAccountDomainService;
 import com.kad.jet.notification.event.RegistrationRejectedEvent;
 import com.kad.jet.notification.event.RegistrationSubmittedEvent;
 import com.kad.jet.registration.dto.CreateRegistrationRequest;
@@ -39,6 +41,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import jakarta.transaction.Transactional;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
@@ -65,6 +69,7 @@ class RegistrationStateTransitionTest {
     @Mock CreditBalanceRepository creditBalanceRepository;
     @Mock UserRepository userRepository;
     @Mock SystemConfigService systemConfigService;
+    @Mock TuitionAccountDomainService tuitionAccountDomainService;
     @Mock ApplicationEventPublisher eventPublisher;
     @Mock RegistrationAssistanceAuditService registrationAssistanceAuditService;
 
@@ -107,6 +112,8 @@ class RegistrationStateTransitionTest {
                 .thenReturn(30);
         lenient().when(registrationRepository.findById(registration.getId()))
                 .thenAnswer(invocation -> Optional.of(registration));
+        lenient().when(userRepository.findByIdForUpdate(student.getId()))
+                .thenReturn(Optional.of(student));
     }
 
     @Test
@@ -170,7 +177,8 @@ class RegistrationStateTransitionTest {
                 .thenReturn(Optional.of(FeeStructure.builder()
                         .costPerCreditUnit(new BigDecimal("100")).build()));
         when(adminChargeRepository.findBySemesterId(semester.getId())).thenReturn(List.of());
-        when(creditBalanceRepository.findByStudentIdAndIsAppliedFalse(student.getId())).thenReturn(List.of());
+        when(creditBalanceRepository.findUnappliedByStudentIdForUpdate(
+                student.getId())).thenReturn(List.of());
         when(systemConfigService.getIntValue(SystemConfigKeys.MIN_PAYMENT_PERCENTAGE)).thenReturn(70);
 
         RegistrationResponse result = service.approveRegistration(dean, registration.getId(), null);
@@ -188,7 +196,8 @@ class RegistrationStateTransitionTest {
                 .thenReturn(Optional.of(FeeStructure.builder()
                         .costPerCreditUnit(new BigDecimal("100")).build()));
         when(adminChargeRepository.findBySemesterId(semester.getId())).thenReturn(List.of());
-        when(creditBalanceRepository.findByStudentIdAndIsAppliedFalse(student.getId())).thenReturn(List.of());
+        when(creditBalanceRepository.findUnappliedByStudentIdForUpdate(
+                student.getId())).thenReturn(List.of());
         when(systemConfigService.getIntValue(SystemConfigKeys.MIN_PAYMENT_PERCENTAGE)).thenReturn(70);
         when(tuitionRepository.save(any(TuitionAccount.class)))
                 .thenThrow(new IllegalStateException("tuition insert failed"));
@@ -203,6 +212,33 @@ class RegistrationStateTransitionTest {
     }
 
     @Test
+    void approvalUsesStudentAndCreditLocksWhenNoCreditRowsExist()
+            throws NoSuchMethodException {
+        registration.setStatus(RegistrationStatus.PENDING_DEAN);
+        when(feeStructureRepository.findBySemesterIdAndProgramId(
+                semester.getId(), profile.getProgram().getId()))
+                .thenReturn(Optional.of(FeeStructure.builder()
+                        .costPerCreditUnit(BigDecimal.ONE).build()));
+        when(adminChargeRepository.findBySemesterId(semester.getId()))
+                .thenReturn(List.of());
+        when(creditBalanceRepository.findUnappliedByStudentIdForUpdate(
+                student.getId())).thenReturn(List.of());
+        when(systemConfigService.getIntValue(
+                SystemConfigKeys.MIN_PAYMENT_PERCENTAGE)).thenReturn(70);
+
+        service.approveRegistration(dean, registration.getId(), null);
+
+        verify(userRepository).findByIdForUpdate(student.getId());
+        verify(creditBalanceRepository)
+                .findUnappliedByStudentIdForUpdate(student.getId());
+        Lock lock = CreditBalanceRepository.class
+                .getMethod("findUnappliedByStudentIdForUpdate", UUID.class)
+                .getAnnotation(Lock.class);
+        assertNotNull(lock);
+        assertEquals(LockModeType.PESSIMISTIC_WRITE, lock.value());
+    }
+
+    @Test
     void onlyPendingDeanCanBeRejected() {
         registration.setStatus(RegistrationStatus.APPROVED);
 
@@ -211,6 +247,52 @@ class RegistrationStateTransitionTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
         verify(registrationRepository, never()).save(any());
+    }
+
+    @Test
+    void onlyRegistrarAndHigherAdministrativeRolesCanClearRegistrations() {
+        for (UserRole role : List.of(
+                UserRole.STUDENT, UserRole.DEAN,
+                UserRole.BURSAR, UserRole.ACCOUNTANT)) {
+            ResponseStatusException exception = assertThrows(
+                    ResponseStatusException.class,
+                    () -> service.clearRegistration(user(role), registration.getId()));
+
+            assertEquals(HttpStatus.FORBIDDEN, exception.getStatusCode());
+        }
+
+        verifyNoInteractions(tuitionRepository);
+        verify(registrationRepository, never()).findByIdWithLock(any());
+    }
+
+    @Test
+    void higherAdministrativeRolesCanClearPendingRegistrarRegistrations() {
+        registration.setStatus(RegistrationStatus.PENDING_REGISTRAR);
+        TuitionAccount account = TuitionAccount.builder()
+                .id(UUID.randomUUID())
+                .registration(registration)
+                .totalPaid(new BigDecimal("70.00"))
+                .minimumPayment(new BigDecimal("70.00"))
+                .tuitionAccountStatus(TuitionAccountStatus.PARTIAL)
+                .build();
+        when(tuitionRepository.findByRegistrationIdWithLock(registration.getId()))
+                .thenReturn(Optional.of(account));
+        when(registrationRepository.findByIdWithLock(registration.getId()))
+                .thenReturn(Optional.of(registration));
+
+        for (UserRole role : List.of(UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
+            registration.setStatus(RegistrationStatus.PENDING_REGISTRAR);
+            RegistrationResponse result =
+                    service.clearRegistration(user(role), registration.getId());
+
+            assertEquals(RegistrationStatus.COMPLETED, result.getStatus());
+        }
+
+        verify(tuitionRepository, times(2))
+                .findByRegistrationIdWithLock(registration.getId());
+        verify(registrationRepository, times(2))
+                .findByIdWithLock(registration.getId());
+        verify(registrationRepository, times(2)).save(registration);
     }
 
     @Test
@@ -233,5 +315,14 @@ class RegistrationStateTransitionTest {
         DeanReviewRequest request = new DeanReviewRequest();
         request.setRemarks(remarks);
         return request;
+    }
+
+    private _User user(UserRole role) {
+        return _User.builder()
+                .id(UUID.randomUUID())
+                .email(role.name().toLowerCase() + "@example.test")
+                .fullName(role.name())
+                .userRole(role)
+                .build();
     }
 }

@@ -165,6 +165,17 @@ public class RegistrationController {
         return ResponseEntity.ok(response);
     }
 
+    @PutMapping("/{id}/registrar-clearance")
+    public ResponseEntity<?> clearRegistration(
+            @AuthenticationPrincipal _User currentUser,
+            @PathVariable UUID id) {
+
+        RegistrationResponse response =
+                registrationService.clearRegistration(currentUser, id);
+
+        return ResponseEntity.ok(response);
+    }
+
     @GetMapping("/{id}/tuition-estimate")
     public ResponseEntity<?> getTuitionEstimate(
             @AuthenticationPrincipal _User currentUser,

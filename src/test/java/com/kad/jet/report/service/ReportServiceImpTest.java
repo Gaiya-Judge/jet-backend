@@ -4,6 +4,8 @@ import com.kad.jet.finance.model.TuitionAccount;
 import com.kad.jet.finance.model.TuitionAccountStatus;
 import com.kad.jet.finance.repository.TuitionAccountRepository;
 import com.kad.jet.finance.repository.WaiverRepository;
+import com.kad.jet.registration.model.Registration;
+import com.kad.jet.registration.model.RegistrationStatus;
 import com.kad.jet.registration.repository.RegistrationItemRepository;
 import com.kad.jet.registration.repository.RegistrationRepository;
 import com.kad.jet.report.dto.PaymentSummaryReport;
@@ -147,6 +149,35 @@ class ReportServiceImpTest {
                 waiverRepository,
                 semesterRepository,
                 studentProfileRepository);
+    }
+
+    @Test
+    void registrationSummaryCountsPendingRegistrarClearanceSeparately() {
+        UUID semesterId = UUID.randomUUID();
+        _User student = user(UserRole.STUDENT);
+        when(semesterRepository.findById(semesterId))
+                .thenReturn(Optional.of(semester()));
+        when(registrationRepository.findBySemesterId(semesterId))
+                .thenReturn(List.of(Registration.builder()
+                        .id(UUID.randomUUID())
+                        .student(student)
+                        .semester(semester())
+                        .status(RegistrationStatus.PENDING_REGISTRAR)
+                        .totalCreditUnits(12)
+                        .build()));
+        when(studentProfileRepository.findById(student.getId()))
+                .thenReturn(Optional.empty());
+
+        var report = service.getRegistrationSummary(
+                user(UserRole.REGISTRAR), semesterId);
+
+        assertEquals(1, report.getTotalRegistrations());
+        assertEquals(1, report.getPendingRegistrarCount());
+        assertEquals(0, report.getPendingDeanCount());
+        assertEquals(0, report.getCompletedCount());
+        assertEquals(
+                RegistrationStatus.PENDING_REGISTRAR,
+                report.getEntries().get(0).getStatus());
     }
 
     private Semester semester() {

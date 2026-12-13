@@ -113,6 +113,20 @@ class RegistrationAddDropCarryoverTest {
     }
 
     @Test
+    void registrationAwaitingRegistrarClearanceCanStillAddDuringAddDrop() {
+        Course course = course(SemesterType.FIRST);
+        Registration registration = registration(SemesterType.FIRST, 3);
+        registration.setStatus(RegistrationStatus.PENDING_REGISTRAR);
+        prepareAdd(registration, course, List.of());
+
+        service.addCourseDuringAddDrop(
+                student, registration.getId(), addRequest(course));
+
+        assertEquals(RegistrationStatus.PENDING_REGISTRAR, registration.getStatus());
+        verify(registrationItemRepository).save(any(RegistrationItem.class));
+    }
+
+    @Test
     void ordinaryDepartmentRestrictedCourseRequiresMatchingDepartment() {
         Course course = course(SemesterType.FIRST);
         restrictToOtherDepartment(course);
@@ -183,6 +197,21 @@ class RegistrationAddDropCarryoverTest {
 
         verify(registrationItemRepository).delete(item);
         assertEquals(3, item.getRegistration().getTotalCreditUnits());
+    }
+
+    @Test
+    void registrationAwaitingRegistrarClearanceCanStillDropDuringAddDrop() {
+        RegistrationItem item = item(false, true);
+        item.getRegistration().setStatus(RegistrationStatus.PENDING_REGISTRAR);
+        prepareDrop(item);
+
+        service.dropCourseDuringAddDrop(
+                student, item.getRegistration().getId(), item.getCourse().getId(), null);
+
+        assertEquals(
+                RegistrationStatus.PENDING_REGISTRAR,
+                item.getRegistration().getStatus());
+        verify(registrationItemRepository).delete(item);
     }
 
     @Test
