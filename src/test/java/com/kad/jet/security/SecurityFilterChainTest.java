@@ -27,6 +27,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.UUID;
+
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -45,6 +46,7 @@ class SecurityFilterChainTest {
 
     private static final String TEST_JWT_SECRET =
             "security-filter-test-secret-with-at-least-32-bytes";
+
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
     @MockitoBean private CustomUserDetailsService customUserDetails;
@@ -97,12 +99,23 @@ class SecurityFilterChainTest {
     }
 
     @Test
+    void publicAuthenticationEndpointsRemainAccessibleWithoutAuthentication() throws Exception {
+        for (String path : new String[]{
+                "/api/user/auth/login", "/api/user/auth/refresh-token",
+                "/api/user/auth/activate", "/api/user/auth/activation/resend"}) {
+            int status = mockMvc.perform(post(path)).andReturn().getResponse().getStatus();
+            assertNotEquals(401, status, path + " should remain publicly accessible");
+        }
+    }
+
+    @Test
     void publicPingAndPaymentWebhookRemainAccessibleWithoutAuthentication() throws Exception {
         assertNotEquals(401, mockMvc.perform(get("/api/ping"))
                 .andReturn().getResponse().getStatus());
         assertNotEquals(401, mockMvc.perform(post("/api/payment/webhook"))
                 .andReturn().getResponse().getStatus());
     }
+
     @Test
     void logoutRequiresAuthentication() throws Exception {
         mockMvc.perform(post("/api/user/auth/logout")
