@@ -9,6 +9,7 @@ import com.kad.jet.finance.repository.PaymentRepository;
 import com.kad.jet.notification.listener.NotificationEventListener;
 import com.kad.jet.notification.service.NotificationService;
 import com.kad.jet.registration.repository.RegistrationRepository;
+import com.kad.jet.student.repository.StudentProfileRepository;
 import com.kad.jet.user.model._User;
 import com.kad.jet.user.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -164,6 +165,11 @@ class InternalPaymentHelperServiceReconciliationTest {
         }
 
         @Bean
+        StudentProfileRepository studentProfileRepository() {
+            return mock(StudentProfileRepository.class);
+        }
+
+        @Bean
         InternalPaymentHelperService paymentHelperService(
                 PaymentRepository paymentRepository,
                 TuitionAccountDomainService tuitionAccountDomainService,
@@ -177,12 +183,14 @@ class InternalPaymentHelperServiceReconciliationTest {
                 NotificationService notificationService,
                 UserRepository userRepository,
                 RegistrationRepository registrationRepository,
-                CourseRepository courseRepository) {
+                CourseRepository courseRepository,
+                StudentProfileRepository studentProfileRepository) {
             return new NotificationEventListener(
                     notificationService,
                     userRepository,
                     registrationRepository,
-                    courseRepository);
+                    courseRepository,
+                    studentProfileRepository);
         }
     }
 
