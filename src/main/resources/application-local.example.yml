@@ -1,5 +1,5 @@
 # Copy these entries into the ignored application-local.yml for local development.
-# Values are deliberately blank/placeholders; supply them through environment variables.
+# Values are placeholders; supply secrets and machine-specific settings through environment variables.
 spring:
   mail:
     host: ${SMTP_HOST:}
