@@ -373,8 +373,8 @@ public class NotificationEventListener {
                     NotificationType.REGISTRATION_SUBMITTED,
                     "Registration Submitted",
                     "Registration for " + student.getFullName() + " has been submitted." +
-                            "With Id: " + registration.getId() +
-                            "Please review and approve.",
+                            " With Id: " + registration.getId() +
+                            ". Please review and approve.",
                     "REGISTRATION",
                     event.registrationId()
                 );
@@ -725,7 +725,7 @@ public class NotificationEventListener {
                     NotificationType.PAYMENT_FAILED,
                     "Payment Failed",
                     "Your payment could not be verified. " +
-                            ". Please try again or contact the bursar.",
+                            "Please try again or contact the bursar.",
                     "PAYMENT",
                     event.paymentId()
             );
