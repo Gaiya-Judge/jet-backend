@@ -118,7 +118,7 @@ public class WaiverServiceImp implements WaiverService {
                 .approvedBy(currentUser)
                 .build();
 
-        waiverRepository.save(waiver);
+        Waiver savedWaiver = waiverRepository.save(waiver);
 
         // Update the minimum payment on the tuition account
         // This is the ONLY field that changes
@@ -128,6 +128,13 @@ public class WaiverServiceImp implements WaiverService {
 
         account.setMinimumPayment(reducedMinimumPayment);
         tuitionAccountRepository.save(account);
+
+        eventPublisher.publishEvent(
+                new WaiverAppliedEvent(
+                        savedWaiver.getId(),
+                        account.getId(),
+                        account.getStudent().getId(),
+                        currentUser.getId()));
 
         log.info("Waiver applied by Bursar {}. " +
                         "Account: {} Student still owes: ₦{} " +
@@ -142,7 +149,7 @@ public class WaiverServiceImp implements WaiverService {
                 systemMinPercentage);
 
         return buildResponse(
-                waiver, account, originalMinimumPayment);
+                savedWaiver, account, originalMinimumPayment);
     }
 
     @Override
@@ -180,13 +187,6 @@ public class WaiverServiceImp implements WaiverService {
                 .multiply(BigDecimal.valueOf(systemMinPercentage))
                 .divide(BigDecimal.valueOf(100))
                 .setScale(2, RoundingMode.CEILING);
-
-        eventPublisher.publishEvent(
-                new WaiverAppliedEvent(
-                        waiver.getId(),
-                        waiver.getTuitionAccount().getId(),
-                        waiver.getTuitionAccount().getStudent().getId(),
-                        currentUser.getId()));
 
         return buildResponse(
                 waiver, account, originalMinimumPayment);
