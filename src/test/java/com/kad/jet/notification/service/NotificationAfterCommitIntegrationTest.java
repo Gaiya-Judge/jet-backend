@@ -88,12 +88,16 @@ class NotificationAfterCommitIntegrationTest {
             if (notificationsConfigExisted) {
                 SystemConfig config = systemConfigRepository
                         .findById(SystemConfigKeys.NOTIFICATIONS_ENABLED)
-                        .orElseThrow();
+                        .orElseGet(() -> SystemConfig.builder()
+                                .configKey(SystemConfigKeys.NOTIFICATIONS_ENABLED)
+                                .description("Notification integration test setting")
+                                .build());
                 config.setConfigValue(previousNotificationsEnabled);
                 systemConfigRepository.save(config);
             } else {
-                systemConfigRepository.deleteById(
-                        SystemConfigKeys.NOTIFICATIONS_ENABLED);
+                systemConfigRepository
+                        .findById(SystemConfigKeys.NOTIFICATIONS_ENABLED)
+                        .ifPresent(systemConfigRepository::delete);
             }
             entityManager.flush();
         });
