@@ -220,19 +220,24 @@ public class TuitionAccountDomainService {
 
         tuitionAccountRepository.save(lockedAccount);
 
-        if (lockedAccount.getTuitionAccountStatus() == TuitionAccountStatus.PAID ||
-                lockedAccount.getTuitionAccountStatus() ==
-                        TuitionAccountStatus.PARTIAL) {
-
-            Registration registration = lockedAccount.getRegistration();
-            if (registration.getStatus() == RegistrationStatus.APPROVED) {
-                registration.setStatus(RegistrationStatus.COMPLETED);
-                registrationRepository.save(registration);
-            }
-        }
+        queueRegistrationForRegistrarIfEligible(lockedAccount);
 
         payment.setAppliedToAccount(true);
         paymentRepository.save(payment);
         return true;
+    }
+
+    @Transactional
+    public void queueRegistrationForRegistrarIfEligible(TuitionAccount account) {
+        if (account.getTuitionAccountStatus() != TuitionAccountStatus.PAID
+                && account.getTuitionAccountStatus() != TuitionAccountStatus.PARTIAL) {
+            return;
+        }
+
+        Registration registration = account.getRegistration();
+        if (registration.getStatus() == RegistrationStatus.APPROVED) {
+            registration.setStatus(RegistrationStatus.PENDING_REGISTRAR);
+            registrationRepository.save(registration);
+        }
     }
 }

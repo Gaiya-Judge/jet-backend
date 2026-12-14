@@ -38,7 +38,8 @@ public class CourseServiceImp implements CourseService {
     @Override
     public CourseResponse createCourse(CreateCourseRequest request, _User currentUser) {
 
-        if (!RoleChecker.hasAnyRole(currentUser, UserRole.SUPER_ADMIN, UserRole.HOD, UserRole.IT_ADMIN)) {
+        if (!RoleChecker.hasAnyRole(currentUser,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
@@ -63,12 +64,6 @@ public class CourseServiceImp implements CourseService {
         var department = departmentRepository.findById(request.getDepartmentId())
                 .orElseThrow(()-> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "department not found"));
-
-        if (currentUser.getUserRole() == UserRole.HOD &&
-                !currentUser.equals(department.getHod())){
-            throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN,
-                    "you are not allowed to add course to another department");
-        }
 
         Course course = Course
                 .builder()
@@ -111,7 +106,8 @@ public class CourseServiceImp implements CourseService {
     @Override
     public Page<CourseResponse> getAllCourses(Pageable pageable, _User currentUser) {
 
-        if (!RoleChecker.hasAnyRole(currentUser, UserRole.HOD, UserRole.SUPER_ADMIN, UserRole.IT_ADMIN)) {
+        if (!RoleChecker.hasAnyRole(currentUser,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
         return courseRepository.findAll(pageable)
@@ -149,7 +145,8 @@ public class CourseServiceImp implements CourseService {
     @Transactional
     @Override
     public CourseResponse updateCourse(UUID id, UpdateCourseRequest request, _User currentUser) {
-        if (!RoleChecker.hasAnyRole(currentUser, UserRole.HOD, UserRole.SUPER_ADMIN)) {
+        if (!RoleChecker.hasAnyRole(currentUser,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 
@@ -188,7 +185,8 @@ public class CourseServiceImp implements CourseService {
     @Transactional
     @Override
     public void deleteCourse(UUID id, _User currentUser) {
-        if (!RoleChecker.hasAnyRole(currentUser, UserRole.HOD, UserRole.SUPER_ADMIN)){
+        if (!RoleChecker.hasAnyRole(currentUser,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
             throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
         }
 

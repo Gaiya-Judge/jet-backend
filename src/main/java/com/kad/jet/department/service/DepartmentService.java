@@ -27,7 +27,5 @@ public interface DepartmentService {
 
     List<DepartmentResponse> adminGetProgramDepartments(UUID programId, _User currentUser);
 
-    DepartmentResponse assignHod(_User currentUser, UUID departmentId, AssignHodToDepartment assignHodToDepartment);
-
     DepartmentResponse restoreSoftDeletedDepartment(_User currentUser, UUID departmentId);
 }

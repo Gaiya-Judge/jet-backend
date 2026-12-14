@@ -65,7 +65,7 @@ class TuitionAccountDomainServiceRegistrationCompletionTest {
     }
 
     @Test
-    void reachingMinimumPaymentCompletesApprovedRegistrationWithoutFullPayment() {
+    void reachingMinimumPaymentQueuesApprovedRegistrationForRegistrarClearance() {
         boolean appliedToAccount =
             service.updateTuitionAccountAndProcessRegistration(payment.getId());
 
@@ -73,9 +73,24 @@ class TuitionAccountDomainServiceRegistrationCompletionTest {
         assertEquals(TuitionAccountStatus.PARTIAL, account.getTuitionAccountStatus());
         assertEquals(new BigDecimal("70.00"), account.getTotalPaid());
         assertTrue(payment.getAppliedToAccount());
-        assertEquals(RegistrationStatus.COMPLETED, registration.getStatus());
+        assertEquals(RegistrationStatus.PENDING_REGISTRAR, registration.getStatus());
         verify(tuitionAccountRepository).save(account);
         verify(registrationRepository).save(registration);
+        verify(paymentRepository).save(payment);
+    }
+
+    @Test
+    void paymentBelowMinimumDoesNotQueueRegistrationForRegistrarClearance() {
+        payment.setAmount(new BigDecimal("69.99"));
+
+        service.updateTuitionAccountAndProcessRegistration(payment.getId());
+
+        assertEquals(RegistrationStatus.APPROVED, registration.getStatus());
+        assertEquals(TuitionAccountStatus.PENDING, account.getTuitionAccountStatus());
+        assertEquals(new BigDecimal("69.99"), account.getTotalPaid());
+        assertEquals(new BigDecimal("30.01"), account.getBalance());
+        verify(tuitionAccountRepository).save(account);
+        verify(registrationRepository, never()).save(any());
         verify(paymentRepository).save(payment);
     }
 
@@ -141,7 +156,7 @@ class TuitionAccountDomainServiceRegistrationCompletionTest {
         assertEquals(new BigDecimal("120.00"), account.getTotalPaid());
         assertEquals(new BigDecimal("20.00"), account.getBalance());
         assertEquals(TuitionAccountStatus.PARTIAL, account.getTuitionAccountStatus());
-        assertEquals(RegistrationStatus.COMPLETED, registration.getStatus());
+        assertEquals(RegistrationStatus.PENDING_REGISTRAR, registration.getStatus());
         verify(tuitionAccountRepository).save(account);
         verify(registrationRepository).save(registration);
     }

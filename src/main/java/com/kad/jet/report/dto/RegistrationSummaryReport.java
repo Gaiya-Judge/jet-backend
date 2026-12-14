@@ -14,6 +14,7 @@ public class RegistrationSummaryReport {
     private Integer totalRegistrations;
     private Integer draftCount;
     private Integer pendingDeanCount;
+    private Integer pendingRegistrarCount;
     private Integer approvedCount;
     private Integer completedCount;
     private List<RegistrationSummaryEntry> entries;

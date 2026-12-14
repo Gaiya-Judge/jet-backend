@@ -8,12 +8,22 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface StudentProfileRepository extends JpaRepository<StudentProfile, UUID> {
     Optional<StudentProfile> findByMatricNumber(String matricNumber);
+
+    @Query("select profile from StudentProfile profile join fetch profile.user " +
+            "where profile.user.isActive = true")
+    List<StudentProfile> findAllActiveStudentProfiles();
+
+    @Query("select profile from StudentProfile profile join fetch profile.user " +
+            "where profile.user.isActive = true and profile.department.id = :departmentId")
+    List<StudentProfile> findActiveStudentProfilesByDepartmentId(
+            @Param("departmentId") UUID departmentId);
 
     @Query(value = "select profile from StudentProfile profile join fetch profile.user " +
             "join fetch profile.department join fetch profile.program " +

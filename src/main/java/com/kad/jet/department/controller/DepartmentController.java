@@ -76,13 +76,11 @@ public class DepartmentController {
                 .body(response);
     }
 
-    @PutMapping("/{id}/hod")
-    public ResponseEntity<?> assignHod(@AuthenticationPrincipal _User currentUser,
-                                       @PathVariable(name = "id") UUID departmentId,
-                                       @RequestBody @Valid AssignHodToDepartment assignHodToDepartment){
-
+    @PutMapping("/{id}/restore")
+    public ResponseEntity<?> restoreDepartment(@PathVariable(name = "id") UUID departmentId,
+                                               @AuthenticationPrincipal _User currentUser){
         DepartmentResponse response =
-                departmentService.assignHod(currentUser, departmentId, assignHodToDepartment);
+                departmentService.restoreSoftDeletedDepartment(currentUser, departmentId);
 
         return ResponseEntity.ok()
                 .body(response);

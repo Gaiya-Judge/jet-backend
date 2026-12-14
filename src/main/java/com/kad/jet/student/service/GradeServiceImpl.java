@@ -54,7 +54,7 @@ public class GradeServiceImpl implements GradeService{
     public GradeImportResponse importGrades(_User currentUser, MultipartFile file) {
 
         if (!RoleChecker.hasAnyRole(currentUser,
-                UserRole.IT_ADMIN, UserRole.HOD,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.REGISTRAR,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
@@ -191,7 +191,7 @@ public class GradeServiceImpl implements GradeService{
 
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.STUDENT, UserRole.REGISTRAR,
-                UserRole.IT_ADMIN, UserRole.HOD,
+                UserRole.DEAN, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
@@ -216,7 +216,7 @@ public class GradeServiceImpl implements GradeService{
     public Page<GradeImportLog> getImportLogs(_User currentUser, Pageable pageable) {
 
         if (!RoleChecker.hasAnyRole(currentUser,
-                UserRole.IT_ADMIN, UserRole.HOD,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.REGISTRAR,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
@@ -229,7 +229,7 @@ public class GradeServiceImpl implements GradeService{
     public GradeImportLog getImportLogById(_User currentUser, UUID importLogId) {
 
         if (!RoleChecker.hasAnyRole(currentUser,
-                UserRole.IT_ADMIN, UserRole.HOD,
+                UserRole.DEAN, UserRole.IT_ADMIN, UserRole.REGISTRAR,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
@@ -247,7 +247,7 @@ public class GradeServiceImpl implements GradeService{
 
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.STUDENT, UserRole.REGISTRAR,
-                UserRole.IT_ADMIN, UserRole.HOD,
+                UserRole.DEAN, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");
@@ -323,7 +323,7 @@ public class GradeServiceImpl implements GradeService{
 
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.STUDENT, UserRole.REGISTRAR,
-                UserRole.IT_ADMIN, UserRole.HOD,
+                UserRole.DEAN, UserRole.IT_ADMIN,
                 UserRole.SUPER_ADMIN)) {
             throw new ResponseStatusException(
                     currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "unauthorized request");

@@ -70,6 +70,7 @@ class StudentProfileServiceImpTest {
                 .id(departmentId)
                 .name("Computer Engineering")
                 .program(program)
+                .isActive(true)
                 .build();
         StudentAccountCreationRequest request = new StudentAccountCreationRequest(
                 "Student Name", "MAT-001", 2025, programId,
@@ -108,11 +109,48 @@ class StudentProfileServiceImpTest {
         assertEquals("MAT-001", savedProfile.getMatricNumber());
         assertSame(program, savedProfile.getProgram());
         assertSame(department, savedProfile.getDepartment());
+        assertTrue(department.getIsActive());
+        assertNull(department.getHod());
         assertEquals(savedUser.getId(), response.getStudentId());
         assertEquals(savedUser.getId(), response.getUserResponse().getUserId());
 
         verify(eventPublisher).publishEvent(any(AccountCreatedEvent.class));
         verify(accountActivationService).issueInitialActivation(savedUser);
+    }
+
+    @Test
+    void studentAccountCreationRejectsDepartmentFromDifferentProgram() {
+        _User actor = _User.builder()
+                .id(UUID.randomUUID())
+                .userRole(UserRole.IT_ADMIN)
+                .build();
+        UUID selectedProgramId = UUID.randomUUID();
+        Program selectedProgram = Program.builder().id(selectedProgramId).name("Engineering").build();
+        Program departmentProgram = Program.builder().id(UUID.randomUUID()).name("Science").build();
+        Department department = Department.builder()
+                .id(UUID.randomUUID())
+                .name("Physics")
+                .program(departmentProgram)
+                .isActive(true)
+                .build();
+        StudentAccountCreationRequest request = new StudentAccountCreationRequest(
+                "Student Name", "MAT-002", 2025, selectedProgramId,
+                100, "student@example.test", department.getId());
+
+        when(studentProfileRepository.findByMatricNumber("MAT-002"))
+                .thenReturn(java.util.Optional.empty());
+        when(programRepository.findById(selectedProgramId))
+                .thenReturn(java.util.Optional.of(selectedProgram));
+        when(departmentRepository.findById(department.getId()))
+                .thenReturn(java.util.Optional.of(department));
+
+        ResponseStatusException exception = assertThrows(
+                ResponseStatusException.class,
+                () -> service.createStudentAccount(actor, request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        verifyNoInteractions(userRepository, accountActivationService, eventPublisher);
+        verify(studentProfileRepository, never()).save(any(StudentProfile.class));
     }
 
     @Test

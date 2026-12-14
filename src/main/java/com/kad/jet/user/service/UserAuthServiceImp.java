@@ -302,6 +302,12 @@ public class UserAuthServiceImp implements UserAuthService{
                     "student accounts must be created through the student account workflow");
         }
 
+        if (request.getUserRole() == UserRole.HOD) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "HOD is an inactive role and cannot be assigned");
+        }
+
         if (request.getUserRole() == UserRole.SUPER_ADMIN
                 && currentUser.getUserRole() != UserRole.SUPER_ADMIN) {
             throw new ResponseStatusException(

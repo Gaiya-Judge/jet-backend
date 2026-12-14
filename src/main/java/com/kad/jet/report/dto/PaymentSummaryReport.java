@@ -22,7 +22,7 @@ public class PaymentSummaryReport {
     // Sum of all total_paid across all tuition accounts
 
     private BigDecimal totalOutstanding;
-    // totalExpected - totalCollected
+    // Sum of outstanding balances on the tuition accounts
 
     private BigDecimal totalWaivers;
     // Sum of all waiver amounts applied this semester
@@ -35,6 +35,12 @@ public class PaymentSummaryReport {
 
     private Integer unpaidCount;
     // Students who have not paid anything yet
+
+    private Integer adjustedCount;
+    // Accounts below the updated minimum payment after a tuition adjustment
+
+    private Integer completedCount;
+    // Legacy accounts marked as having met the payment threshold
 
     private List<StudentPaymentSummary> studentBreakdown;
 }

@@ -10,9 +10,6 @@ import com.kad.jet.finance.repository.PaymentRepository;
 import com.kad.jet.finance.repository.TuitionAccountRepository;
 import com.kad.jet.notification.event.PaymentFailedEvent;
 import com.kad.jet.notification.event.PaymentVerifiedEvent;
-import com.kad.jet.registration.model.Registration;
-import com.kad.jet.registration.model.RegistrationStatus;
-import com.kad.jet.registration.repository.RegistrationRepository;
 import com.kad.jet.student.model.StudentProfile;
 import com.kad.jet.student.repository.StudentProfileRepository;
 import com.kad.jet.user.model.UserRole;
@@ -46,7 +43,6 @@ public class PaymentServiceImp implements PaymentService {
 
     private final PaymentRepository paymentRepository;
     private final TuitionAccountRepository tuitionAccountRepository;
-    private final RegistrationRepository registrationRepository;
     private final StudentProfileRepository studentProfileRepository;
     private final WebhookEventPersistenceService webhookEventPersistenceService;
     private final WebhookEventProcessingService webhookEventProcessingService;
@@ -288,8 +284,8 @@ public class PaymentServiceImp implements PaymentService {
                 currentUser.getId(),
                 payment.getAmount());
 
-        // Update tuition account balance and
-        // complete registration if threshold met
+        // Update tuition account balance and move eligible registrations
+        // to the Registrar clearance queue.
         tuitionAccountDomainService.updateTuitionAccountAndProcessRegistration(payment.getId());
 
         eventPublisher.publishEvent(
@@ -510,18 +506,6 @@ public class PaymentServiceImp implements PaymentService {
         }
 
         return PaymentMapper.toDto(payment);
-    }
-
-    private void completeRegistration(TuitionAccount account) {
-        Registration registration = account.getRegistration();
-
-        if (registration.getStatus()
-                != RegistrationStatus.COMPLETED) {
-            registration.setStatus(RegistrationStatus.COMPLETED);
-            registrationRepository.save(registration);
-            log.info("Registration {} marked COMPLETED",
-                    registration.getId());
-        }
     }
 
     private void verifyWebhookSignature(

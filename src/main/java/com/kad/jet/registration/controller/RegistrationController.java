@@ -117,11 +117,12 @@ public class RegistrationController {
     public ResponseEntity<?> removeCourse(
             @AuthenticationPrincipal _User currentUser,
             @PathVariable UUID id,
-            @PathVariable UUID courseId) {
+            @PathVariable UUID courseId,
+            @RequestParam(required = false) String assistReason) {
 
         RegistrationResponse response =
                 registrationService
-                        .removeCourse(currentUser, id, courseId);
+                        .removeCourse(currentUser, id, courseId, assistReason);
 
         return ResponseEntity.ok(response);
     }
@@ -160,6 +161,17 @@ public class RegistrationController {
         RegistrationResponse response =
                 registrationService
                         .rejectRegistration(currentUser, id, request);
+
+        return ResponseEntity.ok(response);
+    }
+
+    @PutMapping("/{id}/registrar-clearance")
+    public ResponseEntity<?> clearRegistration(
+            @AuthenticationPrincipal _User currentUser,
+            @PathVariable UUID id) {
+
+        RegistrationResponse response =
+                registrationService.clearRegistration(currentUser, id);
 
         return ResponseEntity.ok(response);
     }

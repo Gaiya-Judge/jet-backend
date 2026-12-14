@@ -22,7 +22,8 @@ public interface RegistrationService {
 
     RegistrationResponse addCourse(_User currentUser, UUID registrationId, AddCourseRequest request);
 
-    RegistrationResponse removeCourse(_User currentUser, UUID registrationId, UUID courseId);
+    RegistrationResponse removeCourse(
+            _User currentUser, UUID registrationId, UUID courseId, String assistReason);
 
     List<RegistrationItemResponse> getRegistrationCourses(_User currentUser, UUID registrationId);
 
@@ -31,6 +32,8 @@ public interface RegistrationService {
     RegistrationResponse approveRegistration(_User currentUser, UUID registrationId, DeanReviewRequest request);
 
     RegistrationResponse rejectRegistration(_User currentUser, UUID registrationId, DeanReviewRequest request);
+
+    RegistrationResponse clearRegistration(_User currentUser, UUID registrationId);
 
     TuitionEstimateResponse getTuitionEstimate(_User currentUser, UUID registrationId);
 

@@ -26,7 +26,7 @@ public class NotificationServiceImp implements NotificationService {
     private final SystemConfigService systemConfigService;
 
     @Override
-    @Transactional
+    @Transactional(Transactional.TxType.REQUIRES_NEW)
     public Notification create(_User recipient, _User actor, NotificationType type, String title, String message,
                                String relatedEntityType, UUID relatedEntityId) {
 
