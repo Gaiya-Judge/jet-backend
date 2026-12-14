@@ -2,12 +2,6 @@ spring:
   application:
     name: jet
 
-springdoc:
-  api-docs:
-    enabled: ${SPRINGDOC_ENABLED:false}
-  swagger-ui:
-    enabled: ${SPRINGDOC_ENABLED:false}
-
   datasource:
     url:  ${SPRING_DATASOURCE_URL}
     username: ${DB_USERNAME}
@@ -76,3 +70,9 @@ paystack:
 
 app:
   public-url: ${RENDER_EXTERNAL_URL}
+
+springdoc:
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:false}
