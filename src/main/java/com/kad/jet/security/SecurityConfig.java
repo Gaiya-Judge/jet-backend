@@ -54,6 +54,8 @@ public class SecurityConfig {
                                 .permitAll()
                                 .requestMatchers(HttpMethod.POST, "/api/payment/webhook")
                                 .permitAll()
+                                .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                                .permitAll()
                                 .requestMatchers("/api/**")
                                 .access(new WebExpressionAuthorizationManager(
                                         "isAuthenticated() and !hasAuthority('ROLE_HOD')"))

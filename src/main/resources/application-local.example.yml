@@ -19,6 +19,12 @@ spring:
           timeout: ${SMTP_TIMEOUT_MS:10000}
           writetimeout: ${SMTP_WRITE_TIMEOUT_MS:10000}
 
+springdoc:
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:true}
+  swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:true}
+
 activation:
   token:
     expiration: ${ACTIVATION_TOKEN_EXPIRATION:PT24H}
