@@ -70,3 +70,9 @@ paystack:
 
 app:
   public-url: ${RENDER_EXTERNAL_URL}
+
+springdoc:
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:false}
