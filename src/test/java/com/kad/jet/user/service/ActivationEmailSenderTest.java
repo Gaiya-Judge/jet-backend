@@ -1,39 +1,105 @@
 package com.kad.jet.user.service;
 
-import jakarta.mail.Session;
-import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
-
-import java.util.Properties;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestTemplate;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
+
+import org.springframework.http.HttpStatus;
 
 class ActivationEmailSenderTest {
 
-    @Test
-    void sendsConfiguredActivationEmailWithoutLoggingOrReturningLink() throws Exception {
-        JavaMailSender mailSender = mock(JavaMailSender.class);
-        @SuppressWarnings("unchecked")
-        ObjectProvider<JavaMailSender> provider = mock(ObjectProvider.class);
-        MimeMessage message = new MimeMessage(Session.getInstance(new Properties()));
-        when(provider.getIfAvailable()).thenReturn(mailSender);
-        when(mailSender.createMimeMessage()).thenReturn(message);
+    private static final String API_URL = "https://api.brevo.com/v3/smtp/email";
+    private static final String API_KEY = "test-api-key";
 
-        ActivationEmailSender sender = new ActivationEmailSender(provider);
-        ReflectionTestUtils.setField(sender, "fromAddress", "no-reply@example.test");
-        ReflectionTestUtils.setField(sender, "senderName", "JET Test");
-        ReflectionTestUtils.setField(sender, "frontendBaseUrl", "https://frontend.example.test");
+    @Test
+    void sendsBrevoRequestWithConfiguredRecipientAndActivationLink() {
+        ActivationEmailSender sender = sender(API_KEY);
+        MockRestServiceServer server = server(sender);
+        server.expect(requestTo(API_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("api-key", API_KEY))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.sender.name").value("JET Test"))
+                .andExpect(jsonPath("$.sender.email").value("no-reply@example.test"))
+                .andExpect(jsonPath("$.to[0].email").value("user@example.test"))
+                .andExpect(jsonPath("$.subject").value("Activate your JET account"))
+                .andExpect(jsonPath("$.textContent").value(org.hamcrest.Matchers.containsString(
+                        "https://frontend.example.test/activate?token=test-activation-token")))
+                .andRespond(withStatus(HttpStatus.OK));
 
         sender.sendActivationEmail("user@example.test", "test-activation-token");
 
-        verify(mailSender).send(message);
-        assertEquals("user@example.test", message.getAllRecipients()[0].toString());
-        String body = (String) message.getContent();
-        assertTrue(body.contains("https://frontend.example.test/activate?token=test-activation-token"));
-        assertTrue(body.contains("can only be used once"));
+        server.verify();
+    }
+
+    @Test
+    void missingRequiredConfigurationIsPermanentAndDoesNotSendRequest() {
+        for (String property : new String[]{"apiKey", "fromAddress", "frontendBaseUrl"}) {
+            ActivationEmailSender sender = sender(API_KEY);
+            ReflectionTestUtils.setField(sender, property, "");
+            MockRestServiceServer server = server(sender);
+
+            EmailDeliveryException exception = assertThrows(EmailDeliveryException.class,
+                    () -> sender.sendActivationEmail("user@example.test", "test-activation-token"));
+
+            assertTrue(exception.isPermanent());
+            assertEquals("EMAIL_CONFIGURATION_MISSING", exception.getErrorCode());
+            server.verify();
+        }
+    }
+
+    @Test
+    void badRequestIsPermanentWithoutExposingBrevoResponse() {
+        assertFailure(HttpStatus.BAD_REQUEST, true, "BREVO_PERMANENT_FAILURE");
+    }
+
+    @Test
+    void unauthorizedResponseIsRetryableWithoutExposingBrevoResponse() {
+        assertFailure(HttpStatus.UNAUTHORIZED, false, "BREVO_REJECTED_RETRYABLE");
+    }
+
+    @Test
+    void serverErrorIsTemporaryWithoutExposingBrevoResponse() {
+        assertFailure(HttpStatus.INTERNAL_SERVER_ERROR, false, "BREVO_TEMPORARY_FAILURE");
+    }
+
+    private static void assertFailure(HttpStatus status, boolean permanent, String errorCode) {
+        ActivationEmailSender sender = sender(API_KEY);
+        MockRestServiceServer server = server(sender);
+        server.expect(requestTo(API_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(status).body("must-not-appear-in-exception"));
+
+        EmailDeliveryException exception = assertThrows(EmailDeliveryException.class,
+                () -> sender.sendActivationEmail("user@example.test", "test-activation-token"));
+
+        assertEquals(permanent, exception.isPermanent());
+        assertEquals(errorCode, exception.getErrorCode());
+        assertFalse(exception.getMessage().contains(API_KEY));
+        assertFalse(exception.getMessage().contains("test-activation-token"));
+        assertFalse(exception.getMessage().contains("must-not-appear-in-exception"));
+        server.verify();
+    }
+
+    private static ActivationEmailSender sender(String apiKey) {
+        ActivationEmailSender sender = new ActivationEmailSender();
+        ReflectionTestUtils.setField(sender, "apiKey", apiKey);
+        ReflectionTestUtils.setField(sender, "apiUrl", API_URL);
+        ReflectionTestUtils.setField(sender, "fromAddress", "no-reply@example.test");
+        ReflectionTestUtils.setField(sender, "senderName", "JET Test");
+        ReflectionTestUtils.setField(sender, "frontendBaseUrl", "https://frontend.example.test");
+        return sender;
+    }
+
+    private static MockRestServiceServer server(ActivationEmailSender sender) {
+        RestTemplate restTemplate = (RestTemplate) ReflectionTestUtils.getField(sender, "restTemplate");
+        return MockRestServiceServer.bindTo(restTemplate).build();
     }
 }

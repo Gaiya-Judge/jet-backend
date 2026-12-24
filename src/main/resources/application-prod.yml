@@ -41,6 +41,8 @@ activation:
   email:
     from: ${SMTP_FROM_EMAIL:}
     sender-name: ${SMTP_SENDER_NAME:JET}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
   outbox:
     encryption-key: ${ACTIVATION_OUTBOX_ENCRYPTION_KEY:}
     poll-interval-ms: ${ACTIVATION_OUTBOX_POLL_INTERVAL_MS:5000}
