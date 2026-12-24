@@ -1,6 +1,10 @@
 package com.kad.jet.user.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -68,6 +72,34 @@ class ActivationEmailSenderTest {
     @Test
     void serverErrorIsTemporaryWithoutExposingBrevoResponse() {
         assertFailure(HttpStatus.INTERNAL_SERVER_ERROR, false, "BREVO_TEMPORARY_FAILURE");
+    }
+
+    @Test
+    void logsOnlyBrevoErrorCodeWhenItMatchesAllowedFormat() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ActivationEmailSender.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        ActivationEmailSender sender = sender(API_KEY);
+        MockRestServiceServer server = server(sender);
+        server.expect(requestTo(API_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .body("{\"code\":\"invalid_parameter\",\"message\":\"private response\"}"));
+
+        try {
+            EmailDeliveryException exception = assertThrows(EmailDeliveryException.class,
+                    () -> sender.sendActivationEmail("user@example.test", "test-activation-token"));
+
+            assertEquals("BREVO_PERMANENT_FAILURE", exception.getErrorCode());
+            server.verify();
+        } finally {
+            logger.detachAppender(appender);
+        }
+        assertEquals(1, appender.list.size());
+        String logMessage = appender.list.get(0).getFormattedMessage();
+        assertTrue(logMessage.contains("status=400 code=invalid_parameter"));
+        assertFalse(logMessage.contains("private response"));
     }
 
     private static void assertFailure(HttpStatus status, boolean permanent, String errorCode) {

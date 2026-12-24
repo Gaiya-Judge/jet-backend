@@ -19,8 +19,7 @@ public class SystemConfigService {
         return systemConfigRepository.findByConfigKey(key)
                 .map(SystemConfig::getConfigValue)
                 .orElseThrow(() -> {
-                    log.error("System config key not found: {}",
-                            key);
+                    log.error("System configuration missing reasonCode=CONFIGURATION_MISSING key={}", key);
                     return new ResponseStatusException(
                             HttpStatus.INTERNAL_SERVER_ERROR,
                             "system configuration missing for key: "
@@ -34,8 +33,7 @@ public class SystemConfigService {
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {
-            log.error("System config key {} has non-integer " +
-                    "value: {}", key, value);
+            log.error("System config value rejected reasonCode=INVALID_INTEGER_CONFIGURATION key={}", key);
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
                     "system configuration value for " + key +

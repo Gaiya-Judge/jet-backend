@@ -1,5 +1,6 @@
 package com.kad.jet.config.service;
 
+import com.kad.jet.logging.SafeLog;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,7 +23,8 @@ public class KeepAliveService {
             restTemplate.getForObject(url, String.class);
             log.info("keep-alive ping successful. Application is awake");
         }catch (Exception e){
-            log.error("failed to ping self {}", e.getMessage());
+            log.error("failed to ping self exceptionClass={}",
+                    e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 }

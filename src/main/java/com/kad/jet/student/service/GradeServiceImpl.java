@@ -1,5 +1,6 @@
 package com.kad.jet.student.service;
 
+import com.kad.jet.logging.SafeLog;
 import com.kad.jet.course.model.Course;
 import com.kad.jet.course.repository.CourseRepository;
 import com.kad.jet.notification.event.GradeImportCompletedEvent;
@@ -130,7 +131,8 @@ public class GradeServiceImpl implements GradeService{
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Error reading CSV file: {}", e.getMessage());
+            log.error("Error reading CSV file exceptionClass={}",
+                    e.getClass().getName(), SafeLog.sanitize(e));
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "could not read CSV file. " +

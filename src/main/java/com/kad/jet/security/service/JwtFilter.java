@@ -1,5 +1,6 @@
 package com.kad.jet.security.service;
 
+import com.kad.jet.logging.SafeLog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kad.jet.exception.ErrorResponse;
 import com.kad.jet.user.model._User;
@@ -10,6 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -98,6 +100,7 @@ public class JwtFilter extends OncePerRequestFilter {
                     new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
             authenticationToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
             SecurityContextHolder.getContext().setAuthentication(authenticationToken);
+            MDC.put("userId", user.getId().toString());
         }
 
         // Keep downstream application exceptions outside token-validation handling.
@@ -107,7 +110,8 @@ public class JwtFilter extends OncePerRequestFilter {
     private void writeInvalidTokenResponse(HttpServletRequest request, HttpServletResponse response,
                                            Exception exception) throws IOException {
         if (exception != null) {
-            log.warn("JWT authentication failed: {}", exception.getMessage());
+            log.warn("JWT authentication rejected reasonCode=INVALID_ACCESS_TOKEN exceptionClass={}",
+                    exception.getClass().getName(), SafeLog.sanitize(exception));
         }
         SecurityContextHolder.clearContext();
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
