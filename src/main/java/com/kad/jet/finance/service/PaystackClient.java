@@ -1,5 +1,6 @@
 package com.kad.jet.finance.service;
 
+import com.kad.jet.logging.SafeLog;
 import com.kad.jet.config.PaystackConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -64,8 +65,8 @@ public class PaystackClient {
                         ? null : responseBody.get("message");
                 String message = responseMessage instanceof String text
                         ? text : "Paystack did not confirm initialization";
-                log.warn("Paystack initialization response did not confirm success: {}",
-                        message);
+                log.warn("Paystack initialization response was unconfirmed status={}",
+                        response.getStatusCode().value());
                 throw new ResponseStatusException(
                         HttpStatus.BAD_GATEWAY,
                         "could not confirm payment initialization: " + message);
@@ -92,8 +93,8 @@ public class PaystackClient {
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Paystack initialization did not produce a confirmed response: {}",
-                    e.getMessage());
+            log.error("Paystack initialization failed exceptionClass={}",
+                    e.getClass().getName(), SafeLog.sanitize(e));
             throw new ResponseStatusException(
                     HttpStatus.BAD_GATEWAY,
                     "could not confirm the payment provider response. " +
@@ -129,8 +130,8 @@ public class PaystackClient {
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Paystack verification error: {}",
-                    e.getMessage());
+            log.error("Paystack verification failed exceptionClass={}",
+                    e.getClass().getName(), SafeLog.sanitize(e));
             throw new ResponseStatusException(
                     HttpStatus.BAD_GATEWAY,
                     "could not verify payment with Paystack");

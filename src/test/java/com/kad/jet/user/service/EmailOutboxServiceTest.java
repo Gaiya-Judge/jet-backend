@@ -1,5 +1,9 @@
 package com.kad.jet.user.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.kad.jet.logging.ActionEventLogger;
 import com.kad.jet.user.model.ActivationToken;
 import com.kad.jet.user.model.EmailOutboxMessage;
 import com.kad.jet.user.model.EmailOutboxStatus;
@@ -13,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
@@ -128,6 +133,32 @@ class EmailOutboxServiceTest {
 
         assertEquals(EmailOutboxStatus.FAILED, message.getStatus());
         assertEquals("SMTP_PERMANENT_FAILURE", message.getLastErrorCode());
+    }
+
+    @Test
+    void failureLogIncludesPermanentAttemptAndRetryFields() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ActionEventLogger.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        EmailOutboxMessage retryable = message(EmailOutboxStatus.PROCESSING, 2);
+        EmailOutboxMessage permanent = message(EmailOutboxStatus.PROCESSING, 1);
+        when(outboxRepository.findById(retryable.getId())).thenReturn(Optional.of(retryable));
+        when(outboxRepository.findById(permanent.getId())).thenReturn(Optional.of(permanent));
+
+        try {
+            stateService.markFailed(retryable.getId(), false, "BREVO_TEMPORARY_FAILURE");
+            stateService.markFailed(permanent.getId(), true, "BREVO_PERMANENT_FAILURE");
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertEquals(2, appender.list.size());
+        assertTrue(appender.list.get(0).getFormattedMessage().contains(
+                "errorCode=BREVO_TEMPORARY_FAILURE permanent=false attemptNumber=2 willRetry=true"));
+        assertTrue(appender.list.get(1).getFormattedMessage().contains(
+                "errorCode=BREVO_PERMANENT_FAILURE permanent=true attemptNumber=1 willRetry=false"));
     }
 
     @Test

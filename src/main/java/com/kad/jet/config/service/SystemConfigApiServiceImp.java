@@ -1,5 +1,6 @@
 package com.kad.jet.config.service;
 
+import com.kad.jet.logging.ActionEventLogger;
 import com.kad.jet.config.SystemConfigKeys;
 import com.kad.jet.config.dto.SystemConfigResponse;
 import com.kad.jet.config.dto.UpdateSystemConfigRequest;
@@ -11,14 +12,12 @@ import com.kad.jet.user.model._User;
 import com.kad.jet.user.utility.RoleChecker;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SystemConfigApiServiceImp implements SystemConfigApiService {
@@ -74,12 +73,8 @@ public class SystemConfigApiServiceImp implements SystemConfigApiService {
 
         systemConfigRepository.save(config);
 
-        log.info("System config '{}' updated by SUPER_ADMIN {}. " +
-                        "Old value: {} New value: {}",
-                key,
-                currentUser.getId(),
-                oldValue,
-                request.getConfigValue());
+        ActionEventLogger.systemConfigUpdateAfterCommit(
+                currentUser.getId(), key, oldValue, request.getConfigValue());
 
         return SystemConfigMapper.toDto(config);
     }

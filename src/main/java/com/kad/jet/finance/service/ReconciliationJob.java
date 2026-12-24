@@ -1,5 +1,6 @@
 package com.kad.jet.finance.service;
 
+import com.kad.jet.logging.SafeLog;
 import com.kad.jet.finance.model.Payment;
 import com.kad.jet.finance.model.PaymentStatus;
 import com.kad.jet.finance.model.WebhookEvent;
@@ -85,8 +86,8 @@ public class ReconciliationJob {
                 }
 
             } catch (Exception e) {
-                log.error("Could not reconcile payment {}. {}",
-                        payment.getId(), e.getMessage());
+                log.error("Could not reconcile payment {} exceptionClass={}",
+                        payment.getId(), e.getClass().getName(), SafeLog.sanitize(e));
             }
         }
 
@@ -133,9 +134,9 @@ public class ReconciliationJob {
             } catch (Exception exception) {
                 webhookEventPersistenceService.recordProcessingFailure(
                         event.getId(), exception.getMessage());
-                log.error("Error retrying webhook event {}: {}",
+                log.error("Error retrying webhook event {} exceptionClass={}",
                         event.getReference(),
-                        exception.getMessage());
+                        exception.getClass().getName(), SafeLog.sanitize(exception));
             }
         }
     }

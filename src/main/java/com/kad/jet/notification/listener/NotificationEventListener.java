@@ -1,5 +1,7 @@
 package com.kad.jet.notification.listener;
 
+import com.kad.jet.logging.ActionEventLogger;
+import com.kad.jet.logging.SafeLog;
 import com.kad.jet.course.model.Course;
 import com.kad.jet.course.repository.CourseRepository;
 import com.kad.jet.notification.event.*;
@@ -69,7 +71,8 @@ public class NotificationEventListener {
         }catch (Exception e){
             log.error("Failed to create notification for " +
                     "RegistrationApprovedEvent. registrationId: {} " +
-                    "error: {}", approvedEvent.registrationId(), e.getMessage());
+                    "exceptionClass: {}", approvedEvent.registrationId(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -93,7 +96,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                     "RegistrationRejectedEvent. registrationId: {} " +
-                    "error: {}", event.registrationId(), e.getMessage());
+                    "exceptionClass: {}", event.registrationId(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -117,7 +121,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "PaymentVerifiedEvent. paymentId: {} error: {}",
-                    event.paymentId(), e.getMessage());
+                    event.paymentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -139,7 +143,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "PaymentFailedEvent. paymentId: {} error: {}",
-                    event.paymentId(), e.getMessage());
+                    event.paymentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -201,7 +205,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "WaiverAppliedEvent. waiverId: {} error: {}",
-                    event.waiverId(), e.getMessage());
+                    event.waiverId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -228,7 +232,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "AddDropCourseEvent. registrationId: {} error: {}",
-                    event.registrationId(), e.getMessage());
+                    event.registrationId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -251,7 +255,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "GradeImportCompletedEvent. importLogId: {} error: {}",
-                    event.importLogId(), e.getMessage());
+                    event.importLogId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -274,9 +278,6 @@ public class NotificationEventListener {
 
             List<_User> superAdminUsers = userRepository.findByUserRoleAndIsActiveTrue(UserRole.SUPER_ADMIN);
 
-            log.info("New user registered: " +
-                    "user email: {}", newUser.getEmail());
-
             for (_User superAdmin : superAdminUsers) {
                 if (superAdmin.getId().equals(event.adminActorId())){
                     continue;
@@ -293,9 +294,10 @@ public class NotificationEventListener {
 
             }
         } catch (Exception e) {
-            log.error("Failed to create notification for " +
-                            "AccountCreatedEvent. userId: {} error: {}",
-                    event.newUserId(), e.getMessage());
+            ActionEventLogger.rejected(
+                    "account_created_notification",
+                    "ACCOUNT_CREATED_NOTIFICATION_FAILED",
+                    event.newUserId());
         }
     }
 
@@ -318,7 +320,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                     "PasswordChangedEvent. userId: {} error: {}",
-                    changedEvent.userId(), e.getMessage());
+                    changedEvent.userId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -343,7 +345,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                     "AdminUpdatePasswordEvent. targetUserId: {} adminUserId : {} error: {}",
-                    passwordEvent.targetUserId(), passwordEvent.adminId(), e.getMessage());
+                    passwordEvent.targetUserId(), passwordEvent.adminId(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -382,7 +385,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                     "RegistrationSubmitteddEvent. studentId: {} error: {}",
-                    event.studentId(), e.getMessage());
+                    event.studentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -430,7 +433,8 @@ public class NotificationEventListener {
         }catch (Exception e){
             log.error("Failed to create notification for " +
                             "semster status update. semesterId : {} semester status : {} error : {}",
-                    event.semesterId(), event.semesterStatus(), e.getMessage());
+                    event.semesterId(), event.semesterStatus(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -458,7 +462,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Fail to send notification for " +
                     "ADD and DROP. semesterId : {} error : {} ",
-                    event.semesterId(), e.getMessage() );
+                    event.semesterId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -488,7 +492,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("failed to send notification for " +
                             "new program created event. program Name : {} program id : {} error : {}",
-                    event.programName(), event.programId(), e.getMessage());
+                    event.programName(), event.programId(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -517,7 +522,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("failed to send notification for " +
                             "program deleted event. program Name : {} program id : {} error : {}",
-                    event.programName(), event.programId(), e.getMessage());
+                    event.programName(), event.programId(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -548,7 +554,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "admin charge created event. admin charge name : {}  semester type {} error : {}",
-                    event.adminChargeName(), event.semesterType(), e.getMessage());
+                    event.adminChargeName(), event.semesterType(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -579,7 +586,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "admin charge updated event. admin charge name : {}  semester type {} error : {}",
-                    event.adminChargeName(), event.semesterType(), e.getMessage());
+                    event.adminChargeName(), event.semesterType(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -610,7 +618,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "admin charge deleted event. admin charge name : {}  semester type {} error : {}",
-                    event.adminChargeName(), event.semesterType(), e.getMessage());
+                    event.adminChargeName(), event.semesterType(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -652,7 +661,7 @@ public class NotificationEventListener {
         }catch (Exception e){
             log.error("Failed to send notification for " +
                             "fee structure created event. fee structureId : {} error : {}",
-                    event.feeStructureId(), e.getMessage());
+                    event.feeStructureId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -686,7 +695,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to send notification for " +
                             "fee structure updated event. feeStructureId : {} error : {}",
-                    event.feeStructureId(), e.getMessage());
+                    event.feeStructureId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -710,7 +719,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "ReconciliationJobPaymentVerifiedEvent. paymentId: {} error: {}",
-                    event.paymentId(), e.getMessage());
+                    event.paymentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -732,7 +741,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                             "ReconciliationJobPaymentFailedEvent. paymentId: {} error: {}",
-                    event.paymentId(), e.getMessage());
+                    event.paymentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -762,7 +771,8 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("Failed to create notification for " +
                     "departmentCreatedEvent. departmentName : {} departmentId : {} error : {}",
-                    event.departmentNama(), event.departmentId(), e.getMessage());
+                    event.departmentNama(), event.departmentId(), e.getClass().getName(),
+                    SafeLog.sanitize(e));
         }
     }
 
@@ -792,7 +802,7 @@ public class NotificationEventListener {
         } catch (Exception e) {
             log.error("failed to create notification for " +
                             "departmentUpdatedEvent. departmentId : {} error : {}",
-                    event.departmentId(), e.getMessage());
+                    event.departmentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -821,7 +831,7 @@ public class NotificationEventListener {
         }catch (Exception e){
             log.error("Failed to send notification for " +
                             " departmentDeletedEvent. departmentId : {} error : {}",
-                    event.departmentId(), e.getMessage());
+                    event.departmentId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 
@@ -857,7 +867,7 @@ public class NotificationEventListener {
             }
         } catch (Exception e) {
             log.error("Failed to create notification for CourseCreatedEvent. courseId: {} error: {}",
-                    event.courseId(), e.getMessage());
+                    event.courseId(), e.getClass().getName(), SafeLog.sanitize(e));
         }
     }
 

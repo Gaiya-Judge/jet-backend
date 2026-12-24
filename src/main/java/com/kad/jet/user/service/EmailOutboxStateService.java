@@ -1,5 +1,6 @@
 package com.kad.jet.user.service;
 
+import com.kad.jet.logging.ActionEventLogger;
 import com.kad.jet.user.model.EmailOutboxStatus;
 import com.kad.jet.user.repository.EmailOutboxRepository;
 import jakarta.transaction.Transactional;
@@ -33,6 +34,7 @@ public class EmailOutboxStateService {
             message.setDeliveredAt(Instant.now());
             message.setLeaseUntil(null);
             message.setLastErrorCode(null);
+            ActionEventLogger.emailEventAfterCommit("sent", messageId, "NONE", false);
         });
     }
 
@@ -41,6 +43,8 @@ public class EmailOutboxStateService {
         repository.findById(messageId).ifPresent(message -> {
             message.setStatus(EmailOutboxStatus.CANCELLED);
             message.setLeaseUntil(null);
+            ActionEventLogger.emailEventAfterCommit(
+                    "cancelled", messageId, "ACTIVATION_TOKEN_INVALID", true);
         });
     }
 
@@ -49,7 +53,11 @@ public class EmailOutboxStateService {
         repository.findById(messageId).ifPresent(message -> {
             message.setLastErrorCode(errorCode);
             message.setLeaseUntil(null);
-            if (permanent || message.getAttemptCount() >= maximumAttempts) {
+            int attemptNumber = message.getAttemptCount();
+            boolean willRetry = !permanent && attemptNumber < maximumAttempts;
+            ActionEventLogger.emailFailureAfterCommit(
+                    messageId, errorCode, permanent, attemptNumber, willRetry);
+            if (!willRetry) {
                 message.setStatus(EmailOutboxStatus.FAILED);
                 return;
             }

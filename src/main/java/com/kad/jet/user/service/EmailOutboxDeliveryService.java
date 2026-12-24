@@ -1,5 +1,6 @@
 package com.kad.jet.user.service;
 
+import com.kad.jet.logging.ActionEventLogger;
 import com.kad.jet.user.model.EmailOutboxMessage;
 import com.kad.jet.user.model.EmailOutboxStatus;
 import com.kad.jet.user.repository.ActivationTokenRepository;
@@ -36,6 +37,7 @@ public class EmailOutboxDeliveryService {
             String rawToken = payloadCrypto.decrypt(
                     message.getEncryptedPayload(),
                     message.getActivationToken().getId() + ":" + message.getRecipient());
+            ActionEventLogger.emailAttempt(messageId);
             emailSender.sendActivationEmail(message.getRecipient(), rawToken);
             stateService.markDelivered(messageId);
         } catch (EmailDeliveryException e) {

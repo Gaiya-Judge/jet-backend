@@ -1,12 +1,11 @@
 package com.kad.jet.user.service;
 
+import com.kad.jet.logging.ActionEventLogger;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-@Slf4j
 @Component
 @RequiredArgsConstructor
 public class EmailOutboxWorker {
@@ -23,8 +22,7 @@ public class EmailOutboxWorker {
             try {
                 deliveryService.deliver(messageId);
             } catch (RuntimeException e) {
-                // Log only the outbox id; never log message payloads, tokens, or URLs.
-                log.error("Activation email outbox processing failed for message {}", messageId);
+                ActionEventLogger.emailProcessingError(messageId, e);
             }
         }
     }

@@ -3,6 +3,7 @@ package com.kad.jet.user.service;
 import com.kad.jet.notification.event.AccountCreatedEvent;
 import com.kad.jet.notification.event.AdminUpdateUserPasswordEvent;
 import com.kad.jet.notification.event.PasswordChangedEvent;
+import com.kad.jet.logging.ActionEventLogger;
 import com.kad.jet.security.model.AuthSession;
 import com.kad.jet.security.model.RefreshToken;
 import com.kad.jet.security.repository.RefreshTokenRepository;
@@ -17,10 +18,10 @@ import com.kad.jet.user.repository.UserRepository;
 import com.kad.jet.user.utility.RoleChecker;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -32,7 +33,6 @@ import java.time.LocalDateTime;
 import java.util.Date;
 import java.util.UUID;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class UserAuthServiceImp implements UserAuthService{
@@ -51,14 +51,21 @@ public class UserAuthServiceImp implements UserAuthService{
     public AuthResponse login(LoginRequest loginRequest) {
 
 
-        Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(
-                        loginRequest.getIdentifier(),
-                        loginRequest.getPassword()
-                )
-        );
+        Authentication authentication;
+        try {
+            authentication = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(
+                            loginRequest.getIdentifier(),
+                            loginRequest.getPassword()
+                    )
+            );
+        } catch (AuthenticationException exception) {
+            ActionEventLogger.rejected("login", "LOGIN_REJECTED", null);
+            throw exception;
+        }
 
         if (!authentication.isAuthenticated()){
+            ActionEventLogger.rejected("login", "LOGIN_REJECTED", null);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "bad login credentials");
         }
 
@@ -82,6 +89,7 @@ public class UserAuthServiceImp implements UserAuthService{
 
         refreshTokenRepository.save(refreshTokenEntity);
 
+        ActionEventLogger.successAfterCommit("login", user.getId());
         return new AuthResponse(
                 accessToken,
                 refreshToken,
@@ -95,6 +103,7 @@ public class UserAuthServiceImp implements UserAuthService{
     @Transactional
     @Override
     public AuthResponse refreshToken(RefreshTokenRequest refreshTokenRequest) {
+        try {
         if (refreshTokenRequest == null
                 || refreshTokenRequest.getRefreshToken() == null
                 || refreshTokenRequest.getRefreshToken().isBlank()) {
@@ -156,6 +165,7 @@ public class UserAuthServiceImp implements UserAuthService{
         refreshTokenRepository.save(newTokenEntity);
         authSessionService.extend(session, newRefreshExpiration.toInstant());
 
+        ActionEventLogger.successAfterCommit("token_refresh", user.getId());
         return new AuthResponse(
                 newAccessToken,
                 newRefreshToken,
@@ -163,6 +173,10 @@ public class UserAuthServiceImp implements UserAuthService{
                 user.getUserRole().name(),
                 user.getId()
         );
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("token_refresh", "TOKEN_REFRESH_REJECTED", null);
+            throw exception;
+        }
     }
 
     @Transactional
@@ -171,6 +185,7 @@ public class UserAuthServiceImp implements UserAuthService{
             _User currentUser,
             String authorizationHeader,
             RefreshTokenRequest refreshTokenRequest) {
+        try {
         if (currentUser == null || currentUser.getId() == null) {
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED, "Invalid access token");
@@ -223,6 +238,12 @@ public class UserAuthServiceImp implements UserAuthService{
         refreshTokenRepository.revokeAllBySessionId(session.getId());
         accessTokenRevocationService.revoke(
                 accessClaims.jti(), accessClaims.expiresAt());
+        ActionEventLogger.successAfterCommit("logout", currentUser.getId());
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("logout", "LOGOUT_REJECTED",
+                    currentUser == null ? null : currentUser.getId());
+            throw exception;
+        }
     }
 
     private String bearerToken(String authorizationHeader) {
@@ -291,6 +312,7 @@ public class UserAuthServiceImp implements UserAuthService{
     @Transactional
     @Override
     public UserResponse userAccountCreation(_User currentUser, UsersAccountCreationRequest request) {
+        try {
         //check if current user have permission
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
             throw new ResponseStatusException(currentUser == null ? HttpStatus.UNAUTHORIZED : HttpStatus.FORBIDDEN, "you are not allowed to perform this action");
@@ -343,13 +365,21 @@ public class UserAuthServiceImp implements UserAuthService{
                                 (saveNewUserAccount.getId(),
                                         currentUser.getId()));
 
+        ActionEventLogger.successAfterCommit(
+                "account_creation", currentUser.getId(), saveNewUserAccount.getId());
         //return response
         return UserMapper.toDto(saveNewUserAccount);
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("account_creation", "ACCOUNT_CREATION_REJECTED",
+                    currentUser == null ? null : currentUser.getId());
+            throw exception;
+        }
     }
 
     @Override
     @Transactional
     public void banUser(_User currentUser, UUID userId) {
+        try {
 
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
@@ -381,11 +411,18 @@ public class UserAuthServiceImp implements UserAuthService{
 
         target.setIsBanned(true);
         userRepository.save(target);
+        ActionEventLogger.successAfterCommit("user_ban", currentUser.getId(), target.getId());
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("user_ban", "USER_BAN_REJECTED",
+                    currentUser == null ? null : currentUser.getId(), userId);
+            throw exception;
+        }
     }
 
     @Override
     @Transactional
     public UserResponse unbanUser(_User currentUser, UUID userId) {
+        try {
         if (!RoleChecker.hasAnyRole(currentUser,
                 UserRole.IT_ADMIN, UserRole.SUPER_ADMIN)){
             throw new ResponseStatusException(
@@ -410,12 +447,19 @@ public class UserAuthServiceImp implements UserAuthService{
         target.setIsBanned(false);
         userRepository.save(target);
 
+        ActionEventLogger.successAfterCommit("user_unban", currentUser.getId(), target.getId());
         return UserMapper.toDto(target);
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("user_unban", "USER_UNBAN_REJECTED",
+                    currentUser == null ? null : currentUser.getId(), userId);
+            throw exception;
+        }
     }
 
     @Override
     @Transactional
     public void changePassword(ChangePasswordRequest passwordRequest, _User currentUser) {
+        try {
 
         if (!passwordEncoder.matches(passwordRequest.getOldPassword(),
                 currentUser.getPassword())){
@@ -426,9 +470,6 @@ public class UserAuthServiceImp implements UserAuthService{
             );
         }
 
-        log.info("user with email: {} " +
-                "changed password", currentUser.getEmail());
-
         currentUser.setPassword(passwordEncoder.encode(passwordRequest.getNewPassword()));
         currentUser.setUpdateAt(LocalDateTime.now());
 
@@ -438,11 +479,18 @@ public class UserAuthServiceImp implements UserAuthService{
                 .publishEvent
                         (new PasswordChangedEvent(currentUser.getId()));
 
+        ActionEventLogger.successAfterCommit("password_change", currentUser.getId());
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("password_change", "PASSWORD_CHANGE_REJECTED",
+                    currentUser == null ? null : currentUser.getId());
+            throw exception;
+        }
     }
 
     @Override
     @Transactional
     public UserResponse adminUpdateUserPassword(_User currentUser, UUID targetUserId, AdminResetPasswordRequest request) {
+        try {
 
         if (!RoleChecker.hasAnyRole(currentUser, UserRole.SUPER_ADMIN,
                 UserRole.IT_ADMIN)){
@@ -485,12 +533,14 @@ public class UserAuthServiceImp implements UserAuthService{
                 )
         );
 
-        log.warn("password reset by admin. Actor: {} Target: {} reasons: {}",
-                currentUser.getId(),
-                targetUser.getId(),
-                request.getReason());
-
+        ActionEventLogger.passwordResetAfterCommit(
+                currentUser.getId(), targetUser.getId(), request.getReason());
         return UserMapper.toDto(targetUser);
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("password_reset", "PASSWORD_RESET_REJECTED",
+                    currentUser == null ? null : currentUser.getId(), targetUserId);
+            throw exception;
+        }
     }
 
 

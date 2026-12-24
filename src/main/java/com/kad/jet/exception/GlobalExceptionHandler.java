@@ -1,5 +1,6 @@
 package com.kad.jet.exception;
 
+import com.kad.jet.logging.SafeLog;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
@@ -32,10 +33,10 @@ public class GlobalExceptionHandler {
 
     private static final Logger logger = LoggerFactory
             .getLogger(GlobalExceptionHandler.class);
-
     @ExceptionHandler(CarryoverCreditLimitException.class)
     public ResponseEntity<ErrorResponse> carryoverCreditLimitHandler(
             CarryoverCreditLimitException ex, HttpServletRequest request) {
+        logHttpException(HttpStatus.CONFLICT.value(), request, ex, ex.getMessage());
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ErrorResponse(
                         HttpStatus.CONFLICT.value(),
@@ -54,7 +55,7 @@ public class GlobalExceptionHandler {
             MethodArgumentNotValidException e,
             HttpServletRequest request){
 
-        logger.warn("validation error: {} ", e.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, e, null);
 
         String message = e.getBindingResult()
                 .getFieldErrors()
@@ -78,7 +79,7 @@ public class GlobalExceptionHandler {
             HttpMessageNotReadableException e,
             HttpServletRequest request){
 
-        logger.warn("bad json passed: {} ", e.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, e, null);
         return ResponseEntity.badRequest()
                 .body(new ErrorResponse(
                         HttpStatus.BAD_REQUEST.value(),
@@ -94,7 +95,7 @@ public class GlobalExceptionHandler {
             MethodArgumentTypeMismatchException ex,
             HttpServletRequest request){
 
-        logger.warn("type mismatch: {}", ex.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, ex, null);
         return ResponseEntity.badRequest()
                 .body(new ErrorResponse(
                         HttpStatus.BAD_REQUEST.value(),
@@ -110,7 +111,7 @@ public class GlobalExceptionHandler {
             DataIntegrityViolationException ex,
             HttpServletRequest request){
 
-        logger.warn("database constraint validation: {}", ex.getMessage());
+        logHttpException(HttpStatus.CONFLICT.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ErrorResponse(
@@ -124,7 +125,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<ErrorResponse> badCredentialExceptionHandler(BadCredentialsException ex,
                                                                        HttpServletRequest request){
-        logger.error("bad login credential: {} ", ex.getMessage());
+        logHttpException(HttpStatus.UNAUTHORIZED.value(), request, ex, null);
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(new ErrorResponse(
                         HttpStatus.UNAUTHORIZED.value(),
@@ -137,7 +138,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ErrorResponse> NoResourceFoundExceptionHandler(NoResourceFoundException e,
                                                                          HttpServletRequest request){
-        logger.error("no resource found: {} ", e.getMessage());
+        logHttpException(HttpStatus.NOT_FOUND.value(), request, e, null);
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .body(new ErrorResponse(
                         HttpStatus.NOT_FOUND.value(),
@@ -153,11 +154,10 @@ public class GlobalExceptionHandler {
             ResponseStatusException ex,
             HttpServletRequest request){
 
-        logger.info("response status exception: {}", ex.getReason());
-
         int statusCode = ex.getStatusCode().value();
         String reason = ex.getReason() != null
                 ? ex.getReason() : ex.getMessage();
+        logHttpException(statusCode, request, ex, reason);
 
         String error = HttpStatus.resolve(statusCode) != null
                 ? HttpStatus.valueOf(statusCode).getReasonPhrase()
@@ -177,7 +177,7 @@ public class GlobalExceptionHandler {
             MaxUploadSizeExceededException ex,
             HttpServletRequest request) {
 
-        logger.warn("file upload too large: {}", ex.getMessage());
+        logHttpException(HttpStatus.PAYLOAD_TOO_LARGE.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                 .body(new ErrorResponse(
@@ -193,7 +193,7 @@ public class GlobalExceptionHandler {
             IllegalArgumentException ex,
             HttpServletRequest request) {
 
-        logger.warn("illegal argument: {}", ex.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, ex, null);
 
         return ResponseEntity.badRequest()
                 .body(new ErrorResponse(
@@ -211,7 +211,7 @@ public class GlobalExceptionHandler {
             ObjectOptimisticLockingFailureException ex,
             HttpServletRequest request) {
 
-        logger.warn("optimistic locking conflict: {}", ex.getMessage());
+        logHttpException(HttpStatus.CONFLICT.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ErrorResponse(
@@ -230,7 +230,7 @@ public class GlobalExceptionHandler {
             Exception ex,
             HttpServletRequest request) {
 
-        logger.warn("database lock conflict: {}", ex.getMessage());
+        logHttpException(HttpStatus.CONFLICT.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(new ErrorResponse(
@@ -246,7 +246,7 @@ public class GlobalExceptionHandler {
             MultipartException ex,
             HttpServletRequest request) {
 
-        logger.warn("multipart request error: {}", ex.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, ex, null);
 
         return ResponseEntity.badRequest()
                 .body(new ErrorResponse(
@@ -262,7 +262,7 @@ public class GlobalExceptionHandler {
             HttpMediaTypeNotSupportedException ex,
             HttpServletRequest request) {
 
-        logger.warn("media type not supported: {}", ex.getMessage());
+        logHttpException(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
                 .body(new ErrorResponse(
@@ -278,7 +278,7 @@ public class GlobalExceptionHandler {
             HttpRequestMethodNotSupportedException ex,
             HttpServletRequest request) {
 
-        logger.warn("method not supported: {}", ex.getMessage());
+        logHttpException(HttpStatus.METHOD_NOT_ALLOWED.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
                 .body(new ErrorResponse(
@@ -295,7 +295,7 @@ public class GlobalExceptionHandler {
             ConstraintViolationException ex,
             HttpServletRequest request) {
 
-        logger.warn("constraint violation: {}", ex.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, ex, null);
 
         String message = ex.getConstraintViolations()
                 .stream()
@@ -317,7 +317,7 @@ public class GlobalExceptionHandler {
             MissingRequestHeaderException ex,
             HttpServletRequest request) {
 
-        logger.warn("missing request header: {}", ex.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, ex, null);
 
         return ResponseEntity.badRequest()
                 .body(new ErrorResponse(
@@ -334,7 +334,7 @@ public class GlobalExceptionHandler {
             MissingServletRequestParameterException ex,
             HttpServletRequest request) {
 
-        logger.warn("missing request parameter: {}", ex.getMessage());
+        logHttpException(HttpStatus.BAD_REQUEST.value(), request, ex, null);
 
         return ResponseEntity.badRequest()
                 .body(new ErrorResponse(
@@ -351,7 +351,7 @@ public class GlobalExceptionHandler {
             Exception ex,
             HttpServletRequest request){
 
-        logger.error("unsupported system error", ex);
+        logHttpException(HttpStatus.INTERNAL_SERVER_ERROR.value(), request, ex, null);
 
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(new ErrorResponse(
@@ -360,6 +360,28 @@ public class GlobalExceptionHandler {
                         "An unexpected error occurred",
                         "Internal server error"
                 ));
+    }
+
+    private void logHttpException(
+            int status,
+            HttpServletRequest request,
+            Exception exception,
+            String reason) {
+        String path = request.getRequestURI();
+        String exceptionClass = exception.getClass().getName();
+        if (status >= 500) {
+            logger.error("HTTP request failed status={} path={} exceptionClass={}",
+                    status, path, exceptionClass, SafeLog.sanitize(exception));
+            return;
+        }
+
+        if (reason == null) {
+            logger.warn("HTTP request rejected status={} path={} exception={}",
+                    status, path, exceptionClass);
+            return;
+        }
+        logger.warn("HTTP request rejected status={} path={} exception={} reason={}",
+                status, path, exceptionClass, SafeLog.sanitize(reason));
     }
 
 }

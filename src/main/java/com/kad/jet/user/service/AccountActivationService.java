@@ -2,6 +2,7 @@ package com.kad.jet.user.service;
 
 import com.kad.jet.user.dto.ActivateAccountRequest;
 import com.kad.jet.user.dto.ResendActivationRequest;
+import com.kad.jet.logging.ActionEventLogger;
 import com.kad.jet.user.model.ActivationIssuanceType;
 import com.kad.jet.user.model.ActivationToken;
 import com.kad.jet.user.model.EmailOutboxMessage;
@@ -76,13 +77,29 @@ public class AccountActivationService {
 
     @Transactional
     public void resend(ResendActivationRequest request) {
-        userRepository.findByEmailIgnoreCaseForUpdate(request.getEmail().trim())
-                .filter(user -> !user.isEnabled() && user.isAccountNonLocked())
-                .ifPresent(user -> issueResendIfAllowed(user));
+        var user = userRepository.findByEmailIgnoreCaseForUpdate(request.getEmail().trim());
+        if (user.isEmpty()) {
+            ActionEventLogger.rejected(
+                    "activation_resend", "ACTIVATION_RESEND_USER_UNAVAILABLE", null);
+            return;
+        }
+        _User target = user.get();
+        if (target.isEnabled() || !target.isAccountNonLocked()) {
+            ActionEventLogger.rejected("activation_resend",
+                    "ACTIVATION_RESEND_USER_UNAVAILABLE", target.getId());
+            return;
+        }
+        String skipReason = issueResendIfAllowed(target);
+        if (skipReason != null) {
+            ActionEventLogger.rejected("activation_resend", skipReason, target.getId());
+            return;
+        }
+        ActionEventLogger.successAfterCommit("activation_resend", target.getId());
     }
 
     @Transactional
     public void activate(ActivateAccountRequest request) {
+        try {
         if (!request.getPassword().equals(request.getPasswordConfirmation())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Passwords do not match");
         }
@@ -111,20 +128,27 @@ public class AccountActivationService {
         // The current token is already marked consumed and is excluded by the update.
         activationTokenRepository.save(token);
         userRepository.save(user);
+        ActionEventLogger.successAfterCommit("account_activation", user.getId());
+        } catch (ResponseStatusException exception) {
+            ActionEventLogger.rejected("account_activation",
+                    "ACCOUNT_ACTIVATION_REJECTED", null);
+            throw exception;
+        }
     }
 
-    private void issueResendIfAllowed(_User user) {
+    private String issueResendIfAllowed(_User user) {
         Instant now = Instant.now();
         var latest = activationTokenRepository.findFirstByUser_IdOrderByCreatedAtDesc(user.getId());
         if (latest.isPresent() && latest.get().getCreatedAt().plus(resendCooldown).isAfter(now)) {
-            return;
+            return "ACTIVATION_RESEND_COOLDOWN";
         }
         long sentInWindow = activationTokenRepository.countByUser_IdAndIssuanceTypeAndCreatedAtAfter(
                 user.getId(), ActivationIssuanceType.RESEND, now.minus(resendWindow));
         if (sentInWindow >= maximumResends) {
-            return;
+            return "ACTIVATION_RESEND_LIMIT_REACHED";
         }
         issue(user, ActivationIssuanceType.RESEND);
+        return null;
     }
 
     private void issue(_User user, ActivationIssuanceType issuanceType) {
@@ -157,7 +181,9 @@ public class AccountActivationService {
                 .nextAttemptAt(now)
                 .createdAt(now)
                 .build();
-        emailOutboxRepository.save(message);
+        EmailOutboxMessage savedMessage = emailOutboxRepository.save(message);
+        ActionEventLogger.emailEventAfterCommit(
+                "queued", savedMessage.getId(), "NONE", false);
     }
 
     static String hashToken(String rawToken) {

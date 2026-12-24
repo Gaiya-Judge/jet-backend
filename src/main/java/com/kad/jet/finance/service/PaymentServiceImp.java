@@ -1,5 +1,6 @@
 package com.kad.jet.finance.service;
 
+import com.kad.jet.logging.SafeLog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kad.jet.config.PaystackConfig;
 import com.kad.jet.config.service.SystemConfigService;
@@ -101,9 +102,10 @@ public class PaymentServiceImp implements PaymentService {
         } catch (Exception e) {
             log.error(
                     "Could not confirm Paystack initialization for reference {}. " +
-                            "Keeping the reservation pending for reconciliation: {}",
+                            "Keeping the reservation pending for reconciliation. exceptionClass={}",
                     reference,
-                    e.getMessage());
+                    e.getClass().getName(),
+                    SafeLog.sanitize(e));
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Could not confirm payment initialization with Paystack. " +
@@ -179,8 +181,9 @@ public class PaymentServiceImp implements PaymentService {
         } catch (Exception processingException) {
             webhookEventPersistenceService.recordProcessingFailure(
                     eventId, processingException.getMessage());
-            log.error("Webhook processing failed for reference {}: {}",
-                    reference, processingException.getMessage());
+            log.error("Webhook processing failed for reference {} exceptionClass={}",
+                    reference, processingException.getClass().getName(),
+                    SafeLog.sanitize(processingException));
         }
     }
 
@@ -497,7 +500,8 @@ public class PaymentServiceImp implements PaymentService {
             }
         } catch (Exception e) {
             log.error("Could not reach Paystack to verify " +
-                    "reference {}: {}", reference, e.getMessage());
+                    "reference {} exceptionClass={}", reference, e.getClass().getName(),
+                    SafeLog.sanitize(e));
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Could not determine the payment status with Paystack. " +
@@ -538,8 +542,8 @@ public class PaymentServiceImp implements PaymentService {
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Webhook signature error: {}",
-                    e.getMessage());
+            log.error("Webhook signature verification failed exceptionClass={}",
+                    e.getClass().getName(), SafeLog.sanitize(e));
             throw new ResponseStatusException(
                     HttpStatus.INTERNAL_SERVER_ERROR,
                     "webhook verification failed");
