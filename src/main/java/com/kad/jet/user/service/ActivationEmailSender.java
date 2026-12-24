@@ -1,23 +1,30 @@
 package com.kad.jet.user.service;
 
-import jakarta.mail.internet.MimeMessage;
-import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.MailException;
-import org.springframework.mail.MailSendException;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
-import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
 
 @Service
-@RequiredArgsConstructor
 public class ActivationEmailSender {
 
-    private final ObjectProvider<JavaMailSender> mailSenderProvider;
+    private final RestTemplate restTemplate = createRestTemplate();
+
+    @Value("${activation.email.brevo.api-key:}")
+    private String apiKey;
+
+    @Value("${activation.email.brevo.api-url:https://api.brevo.com/v3/smtp/email}")
+    private String apiUrl;
 
     @Value("${activation.email.from:}")
     private String fromAddress;
@@ -29,10 +36,10 @@ public class ActivationEmailSender {
     private String frontendBaseUrl;
 
     public void sendActivationEmail(String recipient, String rawToken) {
-        JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
-        if (mailSender == null || fromAddress == null || fromAddress.isBlank()
+        if (apiKey == null || apiKey.isBlank()
+                || fromAddress == null || fromAddress.isBlank()
                 || frontendBaseUrl == null || frontendBaseUrl.isBlank()) {
-            throw new EmailDeliveryException(true, "SMTP_CONFIGURATION_MISSING");
+            throw new EmailDeliveryException(true, "EMAIL_CONFIGURATION_MISSING");
         }
 
         String baseUrl = frontendBaseUrl.endsWith("/")
@@ -45,52 +52,38 @@ public class ActivationEmailSender {
                 .encode()
                 .toUriString();
 
+        String text = "Your JET account is ready. Create your password and activate it using this link:\n\n"
+                + activationLink + "\n\nThis link expires after the configured activation period " +
+                "and can only be used once.";
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("api-key", apiKey);
+        HttpEntity<Map<String, Object>> request = new HttpEntity<>(Map.of(
+                "sender", Map.of("name", senderName, "email", fromAddress),
+                "to", List.of(Map.of("email", recipient)),
+                "subject", "Activate your JET account",
+                "textContent", text), headers);
+
         try {
-            MimeMessage message = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, false, StandardCharsets.UTF_8.name());
-            helper.setFrom(fromAddress, senderName);
-            helper.setTo(recipient);
-            helper.setSubject("Activate your JET account");
-            helper.setText("Your JET account is ready. Create your password and activate it using this link:\n\n"
-                    + activationLink + "\n\nThis link expires after the configured activation period " +
-                    "and can only be used once.");
-            mailSender.send(message);
-        } catch (MailException e) {
-            throw classify(e);
-        } catch (Exception e) {
-            throw new EmailDeliveryException(true, "EMAIL_MESSAGE_INVALID");
+            restTemplate.exchange(apiUrl, HttpMethod.POST, request, Void.class);
+        } catch (HttpStatusCodeException e) {
+            int status = e.getStatusCode().value();
+            if (status == 401 || status == 403 || status == 429) {
+                throw new EmailDeliveryException(false, "BREVO_REJECTED_RETRYABLE");
+            }
+            if (status >= 400 && status < 500) {
+                throw new EmailDeliveryException(true, "BREVO_PERMANENT_FAILURE");
+            }
+            throw new EmailDeliveryException(false, "BREVO_TEMPORARY_FAILURE");
+        } catch (RestClientException e) {
+            throw new EmailDeliveryException(false, "BREVO_TEMPORARY_FAILURE");
         }
     }
 
-    private EmailDeliveryException classify(MailException exception) {
-        if (exception instanceof MailSendException sendException
-                && sendException.getFailedMessages() != null
-                && !sendException.getFailedMessages().isEmpty()) {
-            for (Exception failure : sendException.getFailedMessages().values()) {
-                Integer returnCode = smtpReturnCode(failure);
-                if (returnCode != null && returnCode >= 500) {
-                    return new EmailDeliveryException(true, "SMTP_PERMANENT_FAILURE");
-                }
-            }
-            return new EmailDeliveryException(false, "SMTP_DELIVERY_FAILED");
-        }
-        return new EmailDeliveryException(false, "SMTP_TEMPORARY_FAILURE");
-    }
-
-    private Integer smtpReturnCode(Throwable failure) {
-        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (!cause.getClass().getSimpleName().startsWith("SMTP")) {
-                continue;
-            }
-            try {
-                Object code = cause.getClass().getMethod("getReturnCode").invoke(cause);
-                if (code instanceof Integer integer) {
-                    return integer;
-                }
-            } catch (ReflectiveOperationException ignored) {
-                // Fall through to the bounded retry policy when the SMTP code is unavailable.
-            }
-        }
-        return null;
+    private static RestTemplate createRestTemplate() {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(10_000);
+        requestFactory.setReadTimeout(10_000);
+        return new RestTemplate(requestFactory);
     }
 }
